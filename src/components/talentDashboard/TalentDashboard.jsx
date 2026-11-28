@@ -22,7 +22,9 @@ import {
   Globe,
   Settings2,
   Inbox,
-  BarChart3
+  BarChart3,
+  BriefcaseBusiness,
+  Award
 } from "lucide-react";
 import Meeting from "./TalentMeeting";
 import ChangePassword from "../employerDashboard/ChangePassword";
@@ -48,6 +50,8 @@ import TalentCustomDomain from "./TalentCustomDomain";
 import TalentPortfolioEngagement from "./TalentPortfolioEngagement";
 import TalentEnquiries from "./TalentEnquiries";
 import TalentPortfolioVersions from "./TalentPortfolioVersions";
+import TalentPortfolioCredibility from "./TalentPortfolioCredibility";
+import PublicTalentTestimonialRequest from "../profiles/PublicTalentTestimonialRequest";
 
 
 const menuItems = [
@@ -105,9 +109,14 @@ const menuItems = [
         path: "/talent-dashboard/custom-domain",
       },
       {
-        icon: Globe,
-        label: "Targeted Portfolio Versions",
+        icon: BriefcaseBusiness,
+        label: "Portfolio Versions",
         path: "/talent-dashboard/portfolio-versions",
+      },
+      {
+        icon: Award,
+        label: "Testimonials & Credentials",
+        path: "/talent-dashboard/portfolio-credibility",
       },
     ],
   },
@@ -229,6 +238,14 @@ export const TalentDashboard = () => {
         <Route
           path="portfolio-versions"
           element={<TalentPortfolioVersions />}
+        />
+        <Route
+          path="portfolio-credibility"
+          element={<TalentPortfolioCredibility />}
+        />
+        <Route
+          path="/testimonial-request/:username/:token"
+          element={<PublicTalentTestimonialRequest />}
         />
       </Routes>
     </DashboardLayout>

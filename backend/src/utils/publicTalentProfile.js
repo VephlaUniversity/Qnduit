@@ -84,6 +84,63 @@ const dateText = value => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw) && Number.isFinite(Date.parse(raw)) && new Date(raw).toISOString().slice(0, 10) === raw) return raw;
   return "";
 };
+
+const publicCredentialDate = value => {
+  if (!value) return "";
+
+  const date = value instanceof Date ? value : new Date(value);
+
+  return Number.isFinite(date.getTime())
+    ? date.toISOString().slice(0, 10)
+    : "";
+};
+
+const publicPortfolioTestimonials = testimonials => {
+  const allowedRelationships = [
+    "client",
+    "employer",
+    "collaborator",
+    "manager",
+    "colleague",
+    "other",
+  ];
+
+  return list(testimonials)
+    .filter(row => row?.status === "approved")
+    .slice(0, 30)
+    .map(row => ({
+      authorName: text(row.authorName, 100),
+      authorRole: text(row.authorRole, 100),
+      authorCompany: text(row.authorCompany, 120),
+      relationship: allowedRelationships.includes(row.relationship)
+        ? row.relationship
+        : "",
+      relationshipOther: row.relationship === "other"
+        ? text(row.relationshipOther, 100)
+        : "",
+      testimonial: text(row.testimonial, 2000),
+    }))
+    .filter(row => row.authorName && row.testimonial);
+};
+
+const publicPortfolioCredentials = credentials =>
+  list(credentials)
+    .filter(row => row?.status === "published")
+    .slice(0, 50)
+    .map(row => ({
+      type: ["certification", "award", "achievement"].includes(row.type)
+        ? row.type
+        : "",
+      title: text(row.title, 150),
+      issuingOrganization: text(row.issuingOrganization, 150),
+      description: content(row.description),
+      issueDate: publicCredentialDate(row.issueDate),
+      expiryDate: publicCredentialDate(row.expiryDate),
+      credentialId: text(row.credentialId, 150),
+      verificationUrl: portfolioExternalUrl(row.verificationUrl),
+    }))
+    .filter(row => row.type && row.title && row.issuingOrganization);
+
 const strings = value => [...new Set(list(value).map(item => text(item, 120)).filter(Boolean))].slice(0, 30);
 const projectSkills = value => {
   const seen = new Set();
@@ -139,7 +196,7 @@ export function publicPortfolioProjects(talent) {
   ].sort((a, b) => Number(b.featured === true) - Number(a.featured === true));
 }
 
-export function publicTalentProfileDto(talent, resume, { paidPortfolio = false, projectKey, analyticsKey, theme = "default", colors, font = null, backgroundColor, cover = null, subscriptionStatus, preserveProjectRows = false, } = {}) {
+export function publicTalentProfileDto(talent, resume, { paidPortfolio = false, projectKey, analyticsKey, theme = "default", colors, font = null, backgroundColor, cover = null, subscriptionStatus, preserveProjectRows = false, testimonials = [],   credentials = [], } = {}) {
   const card = publicTalentCard(talent, resume);
   const experienceSource = resume && Object.hasOwn(resume, "experience") ? resume.experience : talent.experience;
   const history = (items, owner) => list(items).slice(0, 50).map(row => ({
@@ -219,5 +276,11 @@ export function publicTalentProfileDto(talent, resume, { paidPortfolio = false, 
     gallery: projects.slice(portfolio.length),
     experience: history(experienceSource, "company"),
     education: history(resume?.education, "academy"),
+    testimonials: paidPortfolio === true
+      ? publicPortfolioTestimonials(testimonials)
+      : [],
+    credentials: paidPortfolio === true
+      ? publicPortfolioCredentials(credentials)
+      : [],
   };
 }

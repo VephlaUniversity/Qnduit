@@ -74,12 +74,16 @@ import PublicTalentProfile from "./components/profiles/PublicTalentProfile";
 import TalentDirectory from "./components/pages/TalentDirectory";
 import ExternalApplicationLaunch from "./components/jobs/ExternalApplicationLaunch";
 import PublicTalentPortfolioVersion from "./components/profiles/PublicTalentPortfolioVersion";
+import PublicTalentTestimonialRequest from "./components/profiles/PublicTalentTestimonialRequest";
+
 
 const AppContent = () => {
   const location = useLocation();
 
   const publicTalentProfileRegex = /^\/[^/]+\/?$/;
   const publicTalentPortfolioVersionRegex = /^\/([^/]+)\/[^/]+\/?$/;
+
+  const isPublicTestimonialRequest = /^\/testimonial-request\/[^/]+\/[^/]+\/?$/.test(location.pathname);
 
   const reservedRoutes = new Set([
     "/talents",
@@ -129,7 +133,8 @@ const AppContent = () => {
     (publicTalentProfileRegex.test(location.pathname) &&
       !reservedRoutes.has(location.pathname)) ||
     /^\/[^/]+\/cv\/[^/]+\/?$/.test(location.pathname) ||
-    isPublicTalentPortfolioVersion;
+    isPublicTalentPortfolioVersion ||
+    isPublicTestimonialRequest;
 
   const isAuthPage = location.pathname.startsWith("/external-apply/") ||
     [
@@ -208,6 +213,10 @@ const AppContent = () => {
           <Route path="/jobs" element={<JobManager />} />
           <Route path="/jobs/:id" element={<JobDetails />} />
           <Route path="/external-apply/:source/:jobId" element={<ExternalApplicationLaunch key={location.key} />} />
+          <Route
+            path="/testimonial-request/:username/:token"
+            element={<PublicTalentTestimonialRequest />}
+          />
           <Route path="/:username/cv/:cvId" element={<PublicTalentCv />} />
           <Route
             path="/:username/:slug"

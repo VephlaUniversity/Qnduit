@@ -24,6 +24,7 @@ import {
   Save,
   Trash2,
   X,
+  BriefcaseBusiness
 } from "lucide-react";
 
 const emptyForm = () => ({
@@ -777,12 +778,33 @@ export default function TalentPortfolioVersions() {
 
   if (loading) {
     return (
-      <div className="flex min-h-64 items-center justify-center gap-3 text-gray-400">
-        <Loader2 className="h-5 w-5 animate-spin" />
-        Loading portfolio settings...
-      </div>
+        <div className="min-h-screen bg-[#0E0E10] p-4 md:p-8">
+        <div className="mx-auto max-w-6xl space-y-8">
+            <header>
+                <div className="flex items-center gap-3">
+                <div className="h-8 w-1 rounded-full bg-blue-600" />
+                <h1 className="text-2xl font-semibold text-white md:text-3xl">
+                    Portfolio Selections &amp; Targeted Versions
+                </h1>
+                </div>
+
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-gray-400">
+                Choose what appears on your main portfolio, then create separate
+                versions for different roles using the same saved content.
+                </p>
+            </header>
+
+            <div
+            role="status"
+            className="flex min-h-64 items-center justify-center gap-3 text-gray-400"
+            >
+            <Loader2 className="h-5 w-5 animate-spin" />
+            Loading portfolio settings...
+            </div>
+        </div>
+        </div>
     );
-  }
+ }
 
   if (accessDenied) {
     return (
@@ -807,16 +829,18 @@ export default function TalentPortfolioVersions() {
     <div className="min-h-screen bg-[#0E0E10] p-4 md:p-8">
       <div className="mx-auto max-w-6xl space-y-8">
 
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <div>
+        <header>
+            <div className="flex items-center gap-3">
+            <div className="h-8 w-1 rounded-full bg-blue-600" />
             <h1 className="text-2xl font-semibold text-white md:text-3xl">
-              Portfolio Selections &amp; Targeted Versions
+                Portfolio Selections &amp; Targeted Versions
             </h1>
+            </div>
+
             <p className="mt-2 max-w-3xl text-sm leading-6 text-gray-400">
-              Choose what appears on your main portfolio, then create separate
-              versions for different roles using the same saved content.
+            Choose what appears on your main portfolio, then create separate
+            versions for different roles using the same saved content.
             </p>
-          </div>
         </header>
 
         {error && (
@@ -834,7 +858,7 @@ export default function TalentPortfolioVersions() {
             <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                 <div className="flex items-center gap-2">
-                    <Globe className="h-5 w-5 text-blue-400" />
+                    <BriefcaseBusiness className="h-5 w-5 text-blue-400" />
                     <h2 className="text-xl font-semibold text-white">
                     Main Portfolio
                     </h2>

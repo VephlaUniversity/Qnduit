@@ -1,7 +1,7 @@
 import { Fragment, useId, useState } from "react";
 import PublicTalentPresentation from "./PublicTalentPresentation";
 import { Link } from "react-router-dom";
-import { MapPin, Briefcase, ExternalLink, CalendarDays } from "lucide-react";
+import { MapPin, Briefcase, ExternalLink, CalendarDays, Award,   Quote, } from "lucide-react";
 import SkillBars from "./SkillBars";
 import { PublicTalentGallery, PublicTalentImage, PublicTalentVideo } from "./PublicTalentMedia";
 import JobDescriptionText from "../utils/JobDescriptionText";
@@ -201,7 +201,43 @@ export default function PublicTalentPortfolioView({ talent, onEvent }) {
   const video = publicVideoUrl(talent.introVideo);
   const portfolioUrl = publicExternalUrl(talent.portfolioUrl);
   const socials = Object.entries(talent.socialNetworks || {}).filter(([, url]) => publicExternalUrl(url));
+  const testimonials = Array.isArray(talent.testimonials)
+    ? talent.testimonials
+        .filter(row =>
+          typeof row?.authorName === "string" &&
+          typeof row?.testimonial === "string" &&
+          row.authorName.trim() &&
+          row.testimonial.trim()
+        )
+        .slice(0, 30)
+    : [];
 
+  const credentials = Array.isArray(talent.credentials)
+    ? talent.credentials
+        .filter(row =>
+          ["certification", "award", "achievement"].includes(row?.type) &&
+          typeof row?.title === "string" &&
+          row.title.trim() &&
+          typeof row?.issuingOrganization === "string" &&
+          row.issuingOrganization.trim()
+        )
+        .slice(0, 50)
+    : [];
+
+  const relationshipLabels = {
+    client: "Client",
+    employer: "Employer",
+    collaborator: "Collaborator",
+    manager: "Manager",
+    colleague: "Colleague",
+    other: "Professional Reference",
+  };
+
+  const credentialTypeLabels = {
+    certification: "Certification",
+    award: "Award",
+    achievement: "Professional Achievement",
+  };
   const engagement = talent.portfolioEngagement;
 
   const isPaidEngagement =
@@ -284,6 +320,157 @@ export default function PublicTalentPortfolioView({ talent, onEvent }) {
     introVideo: video && <section data-portfolio-surface={styles.surface} className={sectionClass} aria-label="Introduction video"><h2 className={headingClass}>Introduction video</h2><PublicTalentVideo url={video} title="Introduction video" /></section>,
     experience: <History title="Experience" rows={talent.experience} owner="company" styles={styles} />,
     education: <History title="Education" rows={talent.education} owner="academy" styles={styles} />,
+    testimonials: testimonials.length > 0 && (
+      <section
+        data-portfolio-surface={styles.surface}
+        className={sectionClass}
+        aria-label="Professional testimonials"
+      >
+        <div className="mb-6 flex items-center gap-3">
+          <Quote
+            className="h-6 w-6 shrink-0 text-blue-400"
+            aria-hidden="true"
+          />
+          <h2 className={headingClass}>Testimonials</h2>
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          {testimonials.map((row, index) => {
+            const relationship =
+              relationshipLabels[row.relationship] ||
+              "Professional Reference";
+
+            const relationshipText =
+              row.relationship === "other" &&
+              row.relationshipOther?.trim()
+                ? row.relationshipOther
+                : relationship;
+
+            return (
+              <article
+                key={`${row.authorName}:${index}`}
+                className="min-w-0 rounded-xl border border-white/10 bg-[#0F1419] p-5"
+              >
+                <blockquote
+                  className={`whitespace-pre-line ${textClass}`}
+                >
+                  “{row.testimonial}”
+                </blockquote>
+
+                <footer className="mt-5 border-t border-white/10 pt-4">
+                  <p className="break-words font-semibold text-white">
+                    {row.authorName}
+                  </p>
+
+                  {(row.authorRole || row.authorCompany) && (
+                    <p className="mt-1 break-words text-sm text-gray-400">
+                      {[row.authorRole, row.authorCompany]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
+
+                  <span className="mt-3 inline-flex max-w-full items-center rounded-full bg-blue-500/10 px-3 py-1.5 text-xs text-blue-300">
+                    {relationshipText}
+                  </span>
+                </footer>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+    ),
+    credentials: credentials.length > 0 && (
+      <section
+        data-portfolio-surface={styles.surface}
+        className={sectionClass}
+        aria-label="Professional credentials and achievements"
+      >
+        <div className="mb-6 flex items-center gap-3">
+          <Award
+            className="h-6 w-6 shrink-0 text-blue-400"
+            aria-hidden="true"
+          />
+          <h2 className={headingClass}>
+            Certifications &amp; Achievements
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          {credentials.map((row, index) => {
+            const verificationUrl = portfolioExternalUrl(
+              row.verificationUrl
+            );
+
+            const issueDate = dateLabel(row.issueDate);
+            const expiryDate = dateLabel(row.expiryDate);
+
+            return (
+              <article
+                key={`${row.type}:${row.title}:${index}`}
+                className="min-w-0 rounded-xl border border-white/10 bg-[#0F1419] p-5"
+              >
+                <div className="mb-3">
+                  <span className="inline-flex max-w-full rounded-full bg-blue-500/10 px-3 py-1.5 text-xs font-medium text-blue-300">
+                    {credentialTypeLabels[row.type]}
+                  </span>
+                </div>
+
+                <h3 className="break-words font-semibold text-white">
+                  {row.title}
+                </h3>
+
+                <p className="mt-1 break-words text-sm text-blue-400">
+                  {row.issuingOrganization}
+                </p>
+
+                {row.description && (
+                  <p className={`mt-3 whitespace-pre-line ${textClass}`}>
+                    {row.description}
+                  </p>
+                )}
+
+                {(issueDate || expiryDate) && (
+                  <div className="mt-4 space-y-1 text-xs text-gray-400">
+                    {issueDate && (
+                      <p>Issued: {issueDate}</p>
+                    )}
+
+                    {expiryDate && (
+                      <p>Expires: {expiryDate}</p>
+                    )}
+                  </div>
+                )}
+
+                {row.credentialId && (
+                  <p className="mt-3 break-all text-xs text-gray-400">
+                    Credential ID: {row.credentialId}
+                  </p>
+                )}
+
+                {verificationUrl && (
+                  <a
+                    href={verificationUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`${buttonClass} mt-4`}
+                  >
+                    Verify credential
+                    <ExternalLink
+                      className="h-4 w-4"
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">
+                      (opens in a new tab)
+                    </span>
+                  </a>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+    ),
   };
   const renderSection = id => hiddenSections.has(id) ? null : sections[id];
   return <PublicTalentPresentation requiresQnduitBranding={talent.requiresQnduitBranding} portfolioTheme={theme} portfolioColors={talent.colors} portfolioFont={talent.font} portfolioBackground={talent.backgroundColor} portfolioCover={talent.cover}>
@@ -384,9 +571,40 @@ export default function PublicTalentPortfolioView({ talent, onEvent }) {
         {!customOrder && ["about", "skills", "links"].map(id => <Fragment key={id}>{renderSection(id)}</Fragment>)}
       </aside>
       <div className={customOrder ? "grid min-w-0 grid-cols-1 gap-6" : styles.content}>
-        {customOrder
-          ? talent.layout.sectionOrder.map(id => <Fragment key={id}>{renderSection(id)}</Fragment>)
-          : ["projects", "introVideo", "experience", "education"].map(id => <Fragment key={id}>{renderSection(id)}</Fragment>)}
+        {customOrder ? (
+          <>
+            {talent.layout.sectionOrder.map(id => (
+              <Fragment key={id}>
+                {renderSection(id)}
+              </Fragment>
+            ))}
+
+            {!talent.layout.sectionOrder.includes("testimonials") && (
+              <Fragment key="testimonials">
+                {renderSection("testimonials")}
+              </Fragment>
+            )}
+
+            {!talent.layout.sectionOrder.includes("credentials") && (
+              <Fragment key="credentials">
+                {renderSection("credentials")}
+              </Fragment>
+            )}
+          </>
+        ) : (
+          [
+            "projects",
+            "introVideo",
+            "experience",
+            "education",
+            "testimonials",
+            "credentials",
+          ].map(id => (
+            <Fragment key={id}>
+              {renderSection(id)}
+            </Fragment>
+          ))
+        )}
       </div>
     </div>
     {contactFormEnabled && (
