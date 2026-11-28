@@ -20,6 +20,11 @@ import path from "path";
 import cloudinary from "../utils/cloudinary.js";
 import { sendVerificationEmail } from "../utils/sendEmail.js";
 import { resolveTalentPublication } from "../services/talentPublication.js";
+import TalentPortfolioDisplay from "../models/TalentPortfolioDisplay.js";
+
+import {
+  resolvePortfolioProjectSelection,
+} from "../utils/talentPortfolioVersions.js";
 
 /*const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -724,30 +729,107 @@ export const getPublicTalentProfile = async (req, res, next) => {
     if (!published) return res.status(404).json({ success: false, message: "Public profile not found." });
     const { talent, publication } = published;
 
+    
     const resume = await Resume.findOne({
       talent: talent._id,
     })
       .select(PUBLIC_RESUME_FIELDS)
       .lean();
 
+    const paidPortfolio =
+      publication.subscriptionStatus?.eligibility?.talentPublicProfile === true;
+
+    // Main-profile selection is a paid feature. When eligibility is lost,
+    // the original public display behaviour is restored without deleting settings.
+    const display = paidPortfolio
+      ? await TalentPortfolioDisplay.findOne({
+          talent: talent._id,
+        }).lean()
+      : null;
+
+    const projectSelection = display
+      ? resolvePortfolioProjectSelection(
+          talent,
+          resume,
+          display.selectedProjects,
+          talent._id
+        )
+      : null;
+
+    const publicTalentSource = projectSelection
+      ? {
+          ...talent,
+          portfolio: projectSelection.talentProjects,
+        }
+      : talent;
+
+    const publicResumeSource = projectSelection && resume
+      ? {
+          ...resume,
+          portfolioImages: projectSelection.resumeProjects,
+        }
+      : resume;
+
     const projectOccurrences = new Map();
-    const publicTalent = publicTalentProfileDto(talent, resume, {
-      subscriptionStatus: publication.subscriptionStatus,
-      theme: resolvePortfolioTheme(talent.portfolioAppearance?.theme, publication.subscriptionStatus),
-      colors: resolvePortfolioColors(talent.portfolioAppearance, publication.subscriptionStatus),
-      font: resolvePortfolioFont(talent.portfolioAppearance, publication.subscriptionStatus),
-      backgroundColor: resolvePortfolioBackground(talent.portfolioAppearance, publication.subscriptionStatus),
-      cover: resolvePortfolioCover(talent.portfolioAppearance, publication.subscriptionStatus, talent._id),
-      analyticsKey: analyticsProjectKey,
-      paidPortfolio: publication.subscriptionStatus?.eligibility?.talentPublicProfile === true,
-      projectKey: (source, row) => {
-        const identity = row?.portfolioItemId || row?._id || (typeof row === "string" ? row : row?.imageUrl || row?.url || "");
-        const seed = JSON.stringify([String(talent._id), source, String(identity)]);
-        const occurrence = projectOccurrences.get(seed) || 0;
-        projectOccurrences.set(seed, occurrence + 1);
-        return createHash("sha256").update(`${seed}:${occurrence}`).digest("hex");
-      },
-    });
+
+    const publicTalent = publicTalentProfileDto(
+      publicTalentSource,
+      publicResumeSource,
+      {
+        subscriptionStatus: publication.subscriptionStatus,
+        theme: resolvePortfolioTheme(
+          talent.portfolioAppearance?.theme,
+          publication.subscriptionStatus
+        ),
+        colors: resolvePortfolioColors(
+          talent.portfolioAppearance,
+          publication.subscriptionStatus
+        ),
+        font: resolvePortfolioFont(
+          talent.portfolioAppearance,
+          publication.subscriptionStatus
+        ),
+        backgroundColor: resolvePortfolioBackground(
+          talent.portfolioAppearance,
+          publication.subscriptionStatus
+        ),
+        cover: resolvePortfolioCover(
+          talent.portfolioAppearance,
+          publication.subscriptionStatus,
+          talent._id
+        ),
+        paidPortfolio,
+        // preserveProjectRows: Boolean(projectSelection),
+        analyticsKey: analyticsProjectKey,
+
+        projectKey: (source, row) => {
+          // Selected projects get deterministic opaque keys. These allow the
+          // frontend to restore the owner's selection order without exposing IDs.
+          const selectedKey = projectSelection?.projectKeyByRow.get(row);
+
+          if (selectedKey) return selectedKey;
+
+          // Preserve the original project-key generation when no selection exists.
+          const identity =
+            row?.portfolioItemId ||
+            row?._id ||
+            (typeof row === "string" ? row : row?.imageUrl || row?.url || "");
+
+          const seed = JSON.stringify([
+            String(talent._id),
+            source,
+            String(identity),
+          ]);
+
+          const occurrence = projectOccurrences.get(seed) || 0;
+          projectOccurrences.set(seed, occurrence + 1);
+
+          return createHash("sha256")
+            .update(`${seed}:${occurrence}`)
+            .digest("hex");
+        },
+      }
+    );
 
     return res.status(200).json({
       success: true,
@@ -757,6 +839,13 @@ export const getPublicTalentProfile = async (req, res, next) => {
         requiresQnduitBranding: publication.publicPortfolio.requiresQnduitBranding,
         // Retain the public DTO shape without exposing CV metadata or file links.
         cvs: [],
+        ...(projectSelection
+          ? {
+              portfolioDisplay: {
+                projectKeys: projectSelection.projectKeys,
+              },
+            }
+          : {}),
       },
     });
   } catch (error) {

@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import Talent from "../models/Talent.js";
 import Resume from "../models/Resume.js";
 import TalentPortfolioVersion from "../models/TalentPortfolioVersion.js";
+import TalentPortfolioDisplay from "../models/TalentPortfolioDisplay.js";
 
 import { resolveSubscriptionStatus } from "../services/subscriptionStatus.js";
 import { findPublishedPortfolio } from "../services/publicTalentAccess.js";
@@ -13,15 +14,8 @@ import {
   buildPortfolioProjectCatalog,
   normalizePortfolioVersionInput,
   portfolioVersionSlug,
-  validatePortfolioVersionProjects,
+  validatePortfolioVersionSelections,
 } from "../utils/talentPortfolioVersions.js";
-
-import {
-  PUBLIC_TALENT_FIELDS,
-  PUBLIC_RESUME_FIELDS,
-  publicTalentProfileDto,
-  resolvePortfolioCover,
-} from "../utils/publicTalentProfile.js";
 
 import { normalizePortfolioImages } from "../utils/resumePortfolio.js";
 
@@ -36,6 +30,13 @@ import {
   publicAnalyticsPolicy,
   analyticsProjectKey,
 } from "../utils/portfolioAnalytics.js";
+
+import {
+  PUBLIC_TALENT_FIELDS,
+  PUBLIC_RESUME_FIELDS,
+  publicTalentProfileDto,
+  resolvePortfolioCover,
+} from "../utils/publicTalentProfile.js";
 
 const validId = value =>
   typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
@@ -89,6 +90,9 @@ const serializeVersion = (version, username) => {
     targetRole: row.targetRole || "",
     introduction: row.introduction || "",
     selectedProjects: row.selectedProjects || [],
+    selectedSkills: row.selectedSkills || [],
+    selectedExperience: row.selectedExperience || [],
+    selectedEducation: row.selectedEducation || [],
     status: row.status,
     publishedAt: row.publishedAt || null,
     createdAt: row.createdAt,
@@ -103,8 +107,15 @@ const serializeVersion = (version, username) => {
 const loadOwnerProjectState = async ownerId => {
   const talent = await Talent.collection.findOne(
     { _id: ownerId },
-    { projection: { username: 1, portfolio: 1 } }
-  );
+    {
+        projection: {
+        username: 1,
+        portfolio: 1,
+        tags: 1,
+        experience: 1,
+        },
+    }
+    );
 
   if (!talent) {
     throw Object.assign(new Error("Talent account not found."), {
@@ -187,8 +198,16 @@ export const getPortfolioVersionProjects = async (req, res, next) => {
     return res.json({
       success: true,
       projects: catalog.projects,
-      unavailableProjects: catalog.unavailableProjects,
-      maxSelectedProjects: MAX_VERSION_PROJECTS,
+      skills: catalog.skills,
+      experience: catalog.experience,
+      education: catalog.education,
+      unavailable: catalog.unavailable,
+      limits: {
+        projects: 20,
+        skills: 60,
+        experience: 50,
+        education: 50,
+      },
     });
   } catch (error) {
     if (error.statusCode) {
@@ -233,9 +252,9 @@ export const createTalentPortfolioVersion = async (req, res, next) => {
 
     const { talent, catalog } = await loadOwnerProjectState(req.user._id);
 
-    const selectionError = validatePortfolioVersionProjects(
-      value.selectedProjects || [],
-      catalog
+    const selectionError = validatePortfolioVersionSelections(
+        value,
+        catalog
     );
 
     if (selectionError) {
@@ -247,13 +266,16 @@ export const createTalentPortfolioVersion = async (req, res, next) => {
     }
 
     const version = await TalentPortfolioVersion.create({
-      talent: req.user._id,
-      title: value.title,
-      slug,
-      targetRole: value.targetRole || "",
-      introduction: value.introduction || "",
-      selectedProjects: value.selectedProjects || [],
-      status: "draft",
+        talent: req.user._id,
+        title: value.title,
+        slug,
+        targetRole: value.targetRole || "",
+        introduction: value.introduction || "",
+        selectedProjects: value.selectedProjects || [],
+        selectedSkills: value.selectedSkills || [],
+        selectedExperience: value.selectedExperience || [],
+        selectedEducation: value.selectedEducation || [],
+        status: "draft",
     });
 
     return res.status(201).json({
@@ -314,20 +336,23 @@ export const updateTalentPortfolioVersion = async (req, res, next) => {
     // Validate new selections against the owner's current saved projects.
     // Unchanged selections do not need to be resubmitted.
     if (value.selectedProjects !== undefined) {
-      const { catalog } = await loadOwnerProjectState(req.user._id);
+        const { catalog } = await loadOwnerProjectState(req.user._id);
 
-      const selectionError = validatePortfolioVersionProjects(
-        value.selectedProjects,
+        const selectionError = validatePortfolioVersionSelections(
+        {
+            ...version.toObject(),
+            ...value,
+        },
         catalog
-      );
+        );
 
-      if (selectionError) {
+        if (selectionError) {
         return res.status(409).json({
-          success: false,
-          code: "PORTFOLIO_PROJECT_SELECTION_STALE",
-          message: selectionError,
+            success: false,
+            code: "PORTFOLIO_PROJECT_SELECTION_STALE",
+            message: selectionError,
         });
-      }
+        }
     }
 
     version.set(value);
@@ -412,9 +437,9 @@ export const publishTalentPortfolioVersion = async (req, res, next) => {
 
     const { talent, catalog } = await loadOwnerProjectState(req.user._id);
 
-    const selectionError = validatePortfolioVersionProjects(
-      version.selectedProjects,
-      catalog
+    const selectionError = validatePortfolioVersionSelections(
+        version.toObject(),
+        catalog
     );
 
     if (selectionError) {
@@ -707,4 +732,157 @@ export const getPublicTalentPortfolioVersion = async (req, res, next) => {
     next(error);
   }
 };
+
+
+// --------------------------------------------------
+// GET MAIN PORTFOLIO PROJECT SELECTION
+// --------------------------------------------------
+
+
+// --------------------------------------------------
+// GET MAIN PORTFOLIO PROJECT SELECTION
+// --------------------------------------------------
+
+export const getTalentPortfolioDisplay = async (req, res, next) => {
+  try {
+    if (!await requirePaidAccess(req, res)) return;
+
+    const { catalog } = await loadOwnerProjectState(req.user._id);
+
+    const display = await TalentPortfolioDisplay.findOne({
+      talent: req.user._id,
+    }).lean();
+
+    // Existing profiles retain their original display until a selection
+    // has actually been saved. The editor starts with all current projects
+    // selected so the owner can immediately customise that display.
+    const selectedProjects = display
+      ? display.selectedProjects
+      : catalog.projects.map(project => ({
+          source: project.source,
+          identityType: project.identityType,
+          projectId: project.projectId,
+        }));
+
+    res.set("Cache-Control", "private, no-store");
+
+    return res.json({
+      success: true,
+      configured: Boolean(display),
+      selectedProjects,
+      projects: catalog.projects,
+      unavailableProjects: catalog.unavailableProjects,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    next(error);
+  }
+};
+
+// --------------------------------------------------
+// SAVE MAIN PORTFOLIO PROJECT SELECTION
+// --------------------------------------------------
+
+export const updateTalentPortfolioDisplay = async (req, res, next) => {
+  try {
+    if (!await requirePaidAccess(req, res)) return;
+
+    const normalized = normalizePortfolioVersionInput(
+      req.body,
+      { partial: true }
+    );
+
+    if (
+      normalized.error ||
+      Object.keys(normalized.value || {}).some(
+        key => key !== "selectedProjects"
+      ) ||
+      !Object.hasOwn(normalized.value || {}, "selectedProjects")
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: normalized.error || "Provide a valid main portfolio project selection.",
+      });
+    }
+
+    const { catalog } = await loadOwnerProjectState(req.user._id);
+
+    const selectionError = validatePortfolioVersionSelections(
+      normalized.value,
+      catalog
+    );
+
+    if (selectionError) {
+      return res.status(409).json({
+        success: false,
+        code: "PORTFOLIO_PROJECT_SELECTION_STALE",
+        message: selectionError,
+      });
+    }
+
+    // Atomic upsert. The model's unique Talent index prevents multiple
+    // display configurations for the same account.
+    let display;
+
+    try {
+      display = await TalentPortfolioDisplay.findOneAndUpdate(
+        { talent: req.user._id },
+        {
+          $set: {
+            selectedProjects: normalized.value.selectedProjects,
+          },
+        },
+        {
+          new: true,
+          upsert: true,
+          runValidators: true,
+          setDefaultsOnInsert: true,
+        }
+      );
+    } catch (error) {
+      // Handle concurrent first-time saves by updating the document
+      // created by the competing request.
+      if (error.code !== 11000) throw error;
+
+      display = await TalentPortfolioDisplay.findOneAndUpdate(
+        { talent: req.user._id },
+        {
+          $set: {
+            selectedProjects: normalized.value.selectedProjects,
+          },
+        },
+        {
+          new: true,
+          runValidators: true,
+        }
+      );
+
+      if (!display) throw error;
+    }
+
+    return res.json({
+      success: true,
+      message: "Main portfolio project selection saved.",
+      selectedProjects: display.selectedProjects,
+      configured: true,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
+
+    next(error);
+  }
+};
+
+
 

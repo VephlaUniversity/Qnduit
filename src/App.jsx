@@ -189,12 +189,12 @@ const AppContent = () => {
           <Route path="/jobs" element={<JobManager />} />
           <Route path="/jobs/:id" element={<JobDetails />} />
           <Route path="/external-apply/:source/:jobId" element={<ExternalApplicationLaunch key={location.key} />} />
+          <Route path="/:username/cv/:cvId" element={<PublicTalentCv />} />
           <Route
-            path="/portfolio/:username/:slug"
+            path="/:username/:slug"
             element={<PublicTalentPortfolioVersion />}
           />
           <Route path="/:username" element={<PublicTalentProfile />} />
-          <Route path="/:username/cv/:cvId" element={<PublicTalentCv />} />
           {/* SignIn/SignUp */}
           <Route path="/talent-signup" element={<TalentSignup />} />
           <Route path="/employer-signup" element={<EmployerSignup />} />

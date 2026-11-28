@@ -1,7 +1,7 @@
 
 import mongoose from "mongoose";
 
-const selectedProjectSchema = new mongoose.Schema(
+const projectReferenceSchema = new mongoose.Schema(
   {
     source: {
       type: String,
@@ -22,6 +22,118 @@ const selectedProjectSchema = new mongoose.Schema(
   },
   { _id: false }
 );
+
+const skillReferenceSchema = new mongoose.Schema(
+  {
+    source: {
+      type: String,
+      enum: ["resumeSkill", "talentTag"],
+      required: true,
+    },
+    identityType: {
+      type: String,
+      enum: ["subdocumentId", "value"],
+      required: true,
+    },
+    projectId: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 200,
+    },
+  },
+  { _id: false }
+);
+
+const experienceReferenceSchema = new mongoose.Schema(
+  {
+    source: {
+      type: String,
+      enum: ["talent", "resume"],
+      required: true,
+    },
+    identityType: {
+      type: String,
+      enum: ["subdocumentId"],
+      required: true,
+    },
+    projectId: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 100,
+    },
+  },
+  { _id: false }
+);
+
+const educationReferenceSchema = new mongoose.Schema(
+  {
+    source: {
+      type: String,
+      enum: ["resume"],
+      required: true,
+    },
+    identityType: {
+      type: String,
+      enum: ["subdocumentId"],
+      required: true,
+    },
+    projectId: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 100,
+    },
+  },
+  { _id: false }
+);
+
+const uniqueReferences = (items, limit) => {
+  if (!Array.isArray(items) || items.length > limit) return false;
+
+  const keys = items.map(item =>
+    JSON.stringify([
+      item.source,
+      item.identityType,
+      item.projectId,
+    ])
+  );
+
+  return new Set(keys).size === keys.length;
+};
+
+const validProjectReferences = items =>
+  uniqueReferences(items, 20) &&
+  items.every(item =>
+    item.source === "talent"
+      ? ["subdocumentId", "portfolioItemId"].includes(item.identityType)
+      : item.source === "resume" &&
+        item.identityType === "subdocumentId"
+  );
+
+const validSkillReferences = items =>
+  uniqueReferences(items, 60) &&
+  items.every(item =>
+    item.source === "resumeSkill"
+      ? item.identityType === "subdocumentId"
+      : item.source === "talentTag" &&
+        item.identityType === "value"
+  );
+
+const validExperienceReferences = items =>
+  uniqueReferences(items, 50) &&
+  items.every(item =>
+    ["talent", "resume"].includes(item.source) &&
+    item.identityType === "subdocumentId"
+  );
+
+const validEducationReferences = items =>
+  uniqueReferences(items, 50) &&
+  items.every(item =>
+    item.source === "resume" &&
+    item.identityType === "subdocumentId"
+  );
 
 const talentPortfolioVersionSchema = new mongoose.Schema(
   {
@@ -63,28 +175,39 @@ const talentPortfolioVersionSchema = new mongoose.Schema(
       default: "",
     },
 
-    // These are references to existing project records, not copies.
-    // Array order is the order selected by the Talent.
     selectedProjects: {
-      type: [selectedProjectSchema],
+      type: [projectReferenceSchema],
       default: [],
       validate: {
-        validator: projects => {
-          if (!Array.isArray(projects) || projects.length > 20) {
-            return false;
-          }
+        validator: validProjectReferences,
+        message: "Invalid or duplicate project selections.",
+      },
+    },
 
-          const references = projects.map(project =>
-            JSON.stringify([
-              project.source,
-              project.identityType,
-              project.projectId,
-            ])
-          );
+    selectedSkills: {
+      type: [skillReferenceSchema],
+      default: [],
+      validate: {
+        validator: validSkillReferences,
+        message: "Invalid or duplicate skill selections.",
+      },
+    },
 
-          return new Set(references).size === references.length;
-        },
-        message: "A version can contain at most 20 unique projects.",
+    selectedExperience: {
+      type: [experienceReferenceSchema],
+      default: [],
+      validate: {
+        validator: validExperienceReferences,
+        message: "Invalid or duplicate experience selections.",
+      },
+    },
+
+    selectedEducation: {
+      type: [educationReferenceSchema],
+      default: [],
+      validate: {
+        validator: validEducationReferences,
+        message: "Invalid or duplicate education selections.",
       },
     },
 
@@ -103,7 +226,6 @@ const talentPortfolioVersionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// A Talent cannot have two versions with the same URL slug.
 talentPortfolioVersionSchema.index(
   { talent: 1, slug: 1 },
   {
@@ -114,7 +236,9 @@ talentPortfolioVersionSchema.index(
 
 talentPortfolioVersionSchema.index(
   { talent: 1, updatedAt: -1 },
-  { name: "talent_portfolio_versions_owner_updated" }
+  {
+    name: "talent_portfolio_versions_owner_updated",
+  }
 );
 
 export default mongoose.models.TalentPortfolioVersion ||

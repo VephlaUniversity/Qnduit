@@ -36,6 +36,8 @@ import {
   unpublishTalentPortfolioVersion,
   deleteTalentPortfolioVersion,
   getPublicTalentPortfolioVersion,
+  getTalentPortfolioDisplay,
+  updateTalentPortfolioDisplay,
 } from "../controllers/talentPortfolioVersionController.js";
 import { protect, authorize } from "../middleware/authMiddleware.js";
 
@@ -196,6 +198,20 @@ router.delete(
 router.get(
   "/public/:username/portfolio-versions/:slug",
   getPublicTalentPortfolioVersion
+);
+
+router.get(
+  "/portfolio-display",
+  protect,
+  authorize("talent"),
+  getTalentPortfolioDisplay
+);
+
+router.put(
+  "/portfolio-display",
+  protect,
+  authorize("talent"),
+  updateTalentPortfolioDisplay
 );
 
 export default router;
