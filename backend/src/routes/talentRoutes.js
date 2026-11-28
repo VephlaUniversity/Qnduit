@@ -39,6 +39,20 @@ import {
   getTalentPortfolioDisplay,
   updateTalentPortfolioDisplay,
 } from "../controllers/talentPortfolioVersionController.js";
+
+import {
+  getPortfolioTestimonials,
+  createPortfolioTestimonialRequest,
+  submitPublicTalentTestimonial,
+  approvePortfolioTestimonial,
+  rejectPortfolioTestimonial,
+  deletePortfolioTestimonial,
+  getPortfolioCredentials,
+  createPortfolioCredential,
+  updatePortfolioCredential,
+  deletePortfolioCredential,
+} from "../controllers/talentPortfolioCredibilityController.js";
+
 import { protect, authorize } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
@@ -213,5 +227,78 @@ router.put(
   authorize("talent"),
   updateTalentPortfolioDisplay
 );
+
+
+// Paid Talent testimonials and professional credibility
+
+router.get(
+  "/portfolio-testimonials",
+  protect,
+  authorize("talent"),
+  getPortfolioTestimonials
+);
+
+router.post(
+  "/portfolio-testimonial-requests",
+  protect,
+  authorize("talent"),
+  createPortfolioTestimonialRequest
+);
+
+router.post(
+  "/public/:username/testimonials/:token",
+  express.json({ limit: "8kb" }),
+  submitPublicTalentTestimonial
+);
+
+router.patch(
+  "/portfolio-testimonials/:id/approve",
+  protect,
+  authorize("talent"),
+  approvePortfolioTestimonial
+);
+
+router.patch(
+  "/portfolio-testimonials/:id/reject",
+  protect,
+  authorize("talent"),
+  rejectPortfolioTestimonial
+);
+
+router.delete(
+  "/portfolio-testimonials/:id",
+  protect,
+  authorize("talent"),
+  deletePortfolioTestimonial
+);
+
+router.get(
+  "/portfolio-credentials",
+  protect,
+  authorize("talent"),
+  getPortfolioCredentials
+);
+
+router.post(
+  "/portfolio-credentials",
+  protect,
+  authorize("talent"),
+  createPortfolioCredential
+);
+
+router.patch(
+  "/portfolio-credentials/:id",
+  protect,
+  authorize("talent"),
+  updatePortfolioCredential
+);
+
+router.delete(
+  "/portfolio-credentials/:id",
+  protect,
+  authorize("talent"),
+  deletePortfolioCredential
+);
+
 
 export default router;

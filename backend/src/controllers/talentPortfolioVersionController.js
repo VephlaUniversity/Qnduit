@@ -37,6 +37,9 @@ import {
   resolvePortfolioCover,
 } from "../utils/publicTalentProfile.js";
 
+import TalentTestimonial from "../models/TalentTestimonial.js";
+import TalentCredential from "../models/TalentCredential.js";
+
 const validId = value =>
   typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
 
@@ -617,11 +620,35 @@ export const getPublicTalentPortfolioVersion = async (req, res, next) => {
       });
     }
 
-    const resume = await Resume.findOne({
-      talent: talent._id,
-    })
-      .select(PUBLIC_RESUME_FIELDS)
-      .lean();
+    const [resume, testimonials, credentials] = await Promise.all([
+        Resume.findOne({
+            talent: talent._id,
+        })
+            .select(PUBLIC_RESUME_FIELDS)
+            .lean(),
+
+        TalentTestimonial.find({
+            talent: talent._id,
+            status: "approved",
+        })
+            .select(
+            "authorName authorRole authorCompany relationship relationshipOther testimonial status"
+            )
+            .sort({ createdAt: -1, _id: -1 })
+            .limit(30)
+            .lean(),
+
+        TalentCredential.find({
+            talent: talent._id,
+            status: "published",
+        })
+            .select(
+            "type title issuingOrganization description issueDate expiryDate credentialId verificationUrl status"
+            )
+            .sort({ issueDate: -1, createdAt: -1 })
+            .limit(50)
+            .lean(),
+    ]);
 
     // Resolve only the content explicitly selected for this version.
     // Empty selection arrays intentionally produce empty sections.
@@ -665,6 +692,8 @@ export const getPublicTalentPortfolioVersion = async (req, res, next) => {
         ),
         paidPortfolio: true,
         preserveProjectRows: true,
+        testimonials,
+        credentials,
         analyticsKey: analyticsProjectKey,
 
         projectKey: (source, row) =>

@@ -26,6 +26,9 @@ import {
   resolvePortfolioProjectSelection,
 } from "../utils/talentPortfolioVersions.js";
 
+import TalentTestimonial from "../models/TalentTestimonial.js";
+import TalentCredential from "../models/TalentCredential.js";
+
 /*const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, "uploads/resumes/");
@@ -739,6 +742,32 @@ export const getPublicTalentProfile = async (req, res, next) => {
     const paidPortfolio =
       publication.subscriptionStatus?.eligibility?.talentPublicProfile === true;
 
+      const [testimonials, credentials] = paidPortfolio
+        ? await Promise.all([
+            TalentTestimonial.find({
+              talent: talent._id,
+              status: "approved",
+            })
+              .select(
+                "authorName authorRole authorCompany relationship relationshipOther testimonial status"
+              )
+              .sort({ createdAt: -1, _id: -1 })
+              .limit(30)
+              .lean(),
+
+            TalentCredential.find({
+              talent: talent._id,
+              status: "published",
+            })
+              .select(
+                "type title issuingOrganization description issueDate expiryDate credentialId verificationUrl status"
+              )
+              .sort({ issueDate: -1, createdAt: -1 })
+              .limit(50)
+              .lean(),
+          ])
+        : [[], []];
+
     // Main-profile selection is a paid feature. When eligibility is lost,
     // the original public display behaviour is restored without deleting settings.
     const display = paidPortfolio
@@ -799,6 +828,8 @@ export const getPublicTalentProfile = async (req, res, next) => {
           talent._id
         ),
         paidPortfolio,
+        testimonials,
+        credentials,
         // preserveProjectRows: Boolean(projectSelection),
         analyticsKey: analyticsProjectKey,
 
