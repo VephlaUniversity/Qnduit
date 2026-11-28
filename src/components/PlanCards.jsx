@@ -21,8 +21,16 @@ export const PlanCard = ({
   onSelect,
   onCTAClick,
   variant = "default",
-  disableWhenNotSelected = true,
+  disableWhenNotSelected = false,
+  pending = false,
+  alwaysActive = false,
+  showPayLater = true,
+  primaryLabel: suppliedPrimaryLabel,
 }) => {
+  const buttonsDisabled =
+    pending || (disableWhenNotSelected && !isSelected && !alwaysActive);
+  const primaryLabel = suppliedPrimaryLabel || (alwaysActive && ctaText ? ctaText : "Subscribe Now →");
+  const hidePayLater = !showPayLater || (alwaysActive && price === 0);
   const getBackground = () => {
     if (variant === "highlighted") {
       return isSelected ? "#1a2942" : "#182232";
@@ -65,7 +73,7 @@ export const PlanCard = ({
   };
 
   const handleCardClick = () => {
-    if (onSelect) onSelect(planType);
+    if (!pending && onSelect) onSelect(planType);
   };
 
   return (
@@ -183,6 +191,7 @@ export const PlanCard = ({
       <div className="space-y-3">
         {/* PAY NOW */}
         <motion.button
+          type="button"
           initial={{ opacity: 0, y: 12 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
@@ -197,25 +206,30 @@ export const PlanCard = ({
             e.stopPropagation();
             onCTAClick?.(planType, "payNow");
           }}
-          disabled={disableWhenNotSelected && !isSelected}
+          disabled={buttonsDisabled}
+          aria-busy={pending}
           className={getButtonClasses()}
         >
-          Subscribe Now →
+          {primaryLabel}
         </motion.button>
 
         {/* PAY LATER */}
-        <motion.button
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          onClick={(e) => {
-            e.stopPropagation();
-            onCTAClick?.(planType, "payLater");
-          }}
-          disabled={disableWhenNotSelected && !isSelected}
-          className="w-full py-4 rounded-full font-semibold border border-gray-500 text-gray-300 hover:bg-gray-700 transition-all duration-300"
-        >
-          Subscribe Later
-        </motion.button>
+        {!hidePayLater && (
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onCTAClick?.(planType, "payLater");
+            }}
+            disabled={buttonsDisabled}
+            aria-busy={pending}
+            className="w-full py-4 rounded-full font-semibold border border-gray-500 text-gray-300 hover:bg-gray-700 transition-all duration-300"
+          >
+            Subscribe Later
+          </motion.button>
+        )}
       </div>
     </motion.div>
   );

@@ -1,64 +1,26 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import { Search, Edit, Trash2, MapPin } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import axios from "axios";
-import { API_BASE_URL } from "../utils/api";
+import { useEmployerJobs } from "../hooks/useEmployerJobs";
+import { formatJobDeadline, getJobStatus } from "../utils/jobDeadline";
+
+const jobStatusColor = {
+  Published: "text-green-500",
+  Expired: "text-red-400",
+  Draft: "text-yellow-400",
+  Closed: "text-gray-400",
+};
+
+function JobStatusBadge({ job }) {
+  const status = getJobStatus(job);
+  return <span className={`${jobStatusColor[status]} text-sm font-medium`}>{status}</span>;
+}
 
 const MyJob = () => {
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState("");
   const [sortBy, setSortBy] = useState("default");
-  const [jobs, setJobs] = useState([]);
-
-  useEffect(() => {
-
-    const fetchJobs = async () => {
-      try {
-
-        const res = await fetch(
-          `${API_BASE_URL}/api/jobs/my-jobs`,
-          {
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem("token")}`
-            }
-          }
-        );
-
-        const data = await res.json();
-
-        if (data.success) {
-          setJobs(data.jobs);
-        }
-
-      } catch (error) {
-        console.log(error);
-      }
-    };
-
-    fetchJobs();
-
-  }, []);
-
-
-  const deleteJob = async (id) => {
-    try {
-
-      await axios.delete(
-        `${API_BASE_URL}/api/jobs/delete/${id}`,
-        {
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem("token")}`
-          }
-        }
-      );
-
-      setJobs(prev => prev.filter(job => job._id !== id));
-
-    } catch (error) {
-      console.log(error);
-    }
-  };
-
+  const { jobs, deleteJob } = useEmployerJobs();
 
   const editJob = (job) => {
     navigate(`/dashboard/submit-job?edit=${job._id}`);
@@ -67,9 +29,9 @@ const MyJob = () => {
   const filteredAndSorted = useMemo(() => {
     let result = jobs.filter(
       (job) =>
-        job.jobTitle.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        job.location.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        job.category.toLowerCase().includes(searchTerm.toLowerCase()),
+        (job.jobTitle || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (job.location || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (job.category || "").toLowerCase().includes(searchTerm.toLowerCase()),
     );
 
     switch (sortBy) {
@@ -85,7 +47,7 @@ const MyJob = () => {
         );
         break;
       case "applicants":
-        result = [...result].sort((a, b) => b.applicants - a.applicants);
+        result = [...result].sort((a, b) => (b.applicantsCount ?? 0) - (a.applicantsCount ?? 0));
         break;
       default:
         break;
@@ -157,6 +119,8 @@ const MyJob = () => {
                 <th className="text-left text-gray-400 text-sm font-medium p-4 whitespace-nowrap">
                   APPLICANTS
                 </th>
+                <th className="text-left text-gray-400 text-sm font-medium p-4 whitespace-nowrap">External Talents</th>
+                <th className="text-left text-gray-400 text-sm font-medium p-4 whitespace-nowrap">External clicks</th>
                 <th className="text-left text-gray-400 text-sm font-medium p-4 whitespace-nowrap">
                   CREATED & EXPIRY
                 </th>
@@ -171,7 +135,7 @@ const MyJob = () => {
             <tbody>
               {filteredAndSorted.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-gray-400">
+                  <td colSpan={7} className="py-12 text-center text-gray-400">
                     {jobs.length === 0 ? (
                       <div>
                         <p className="mb-3">No jobs posted yet.</p>
@@ -211,21 +175,21 @@ const MyJob = () => {
                     </td>
                     <td className="p-4">
                       <span className="text-white">
-                        {job.applicants} Applicants
+                        {job.applicantsCount ?? 0} Applicants
                       </span>
                     </td>
+                    <td className="p-4 text-white">{job.externalTalents ?? 0}</td>
+                    <td className="p-4 text-white">{job.externalClicks ?? 0}</td>
                     <td className="p-4">
                       <p className="text-white text-sm">
                         Created: {new Date(job.createdAt).toLocaleDateString()}
                       </p>
                       <p className="text-gray-400 text-sm">
-                        Expiry: {job.deadlineDate || "N/A"}
+                        Expiry: {formatJobDeadline(job.deadlineDate)}
                       </p>
                     </td>
                     <td className="p-4">
-                      <span className="text-green-500 text-sm font-medium">
-                        {job.status}
-                      </span>
+                      <JobStatusBadge job={job} />
                     </td>
                     <td className="p-4">
                       <div className="flex items-center gap-2">

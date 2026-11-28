@@ -1,11 +1,15 @@
+import PublicTalentCv from "./components/profiles/PublicTalentCv";
+import EmployerMessagingGate from "./components/employerDashboard/EmployerMessagingGate";
 import { Header } from "./components/Header";
+import { HowItWorksSection } from "./components/pages/HowItWorks";
 import { QnduitLanding } from "./components/pages/QnduitLanding";
 import { Footer } from "./components/Footer";
+import { NotFound } from "./components/pages/NotFound";
 import { ScrollToTop } from "./components/ScrollToTop";
 
 import { ForTalents } from "./components/pages/ForTalents";
 import { ForEmployers } from "./components/pages/ForEmployers";
-import { Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { PrincinPage } from "./components/pages/PrincinPage";
 import FeaturedSuccessStories from "./components/pages/FeaturedSuccessStories";
 
@@ -18,6 +22,7 @@ import { SignIn } from "./components/auth/SignIn";
 import { ForgotPassword } from "./components/auth/ForgotPassword";
 import { Payment } from "./components/auth/Payment";
 import { PaymentSuccess } from "./components/auth/PaymentSuccess";
+import PaymentCancelled from "./components/auth/PaymentCancelled";
 import DashboardLayout from "./components/employerDashboard/DashboardLayout";
 import DeleteProfile from "./components/employerDashboard/DeleteProfile";
 import { ProtectedRoute } from "./components/ProtectedRoute";
@@ -37,6 +42,7 @@ import { AuthProvider } from "./components/context/AuthContext";
 import TalentDashboard from "./components/talentDashboard/TalentDashboard";
 import Contact from "./components/pages/Contact";
 import { Toaster } from "./components/ui/toaster";
+import { Toaster as SonnerToaster } from "sonner";
 import About from "./components/pages/About";
 import TermsOfService from "./components/pages/TermsOfService";
 import PrivacyPolicy from "./components/pages/PrivacyPolicy";
@@ -45,12 +51,15 @@ import BlogDetail from "./components/BlogDetails";
 import JobDetails from "./components/pages/JobDetails";
 import { TalentResultsWrapper } from "./components/employerDashboard/TalentResultWarapper";
 import AdminDashboardLayout from "./components/adminDashboard/AdminDashboardLayout";
+import ManageDiscountCodes from "./components/adminDashboard/ManageDiscountCodes";
 import AdminProtectedRoute from "./components/adminDashboard/AdminProtectedRoute";
 import AdminSignIn from "./components/adminDashboard/AdminSignIn";
 import AdminOverview from "./components/adminDashboard/AdminOverview";
 import ManageCandidates from "./components/adminDashboard/ManageCandidates";
 import ManageEmployers from "./components/adminDashboard/ManageEmployers";
 import ManageJobs from "./components/adminDashboard/ManageJobs";
+import ManageAdminJobs from "./components/adminDashboard/ManageAdminJobs";
+import ManageBlogs from "./components/adminDashboard/ManageBlogs";
 import SubscriptionPlans from "./components/adminDashboard/SubscriptionPlans";
 import SubscribedEmployers from "./components/adminDashboard/SubscribedEmployers";
 import SubscribedCandidates from "./components/adminDashboard/SubscribedCandidates";
@@ -61,9 +70,73 @@ import UserSupport from "./components/support/UserSupport";
 import UserProfileView from "./components/profiles/UserProfileView";
 import ProfileViewHistory from "./components/profiles/ProfileViewHistory";
 
+import PublicTalentProfile from "./components/profiles/PublicTalentProfile";
+import TalentDirectory from "./components/pages/TalentDirectory";
+import ExternalApplicationLaunch from "./components/jobs/ExternalApplicationLaunch";
+import PublicTalentPortfolioVersion from "./components/profiles/PublicTalentPortfolioVersion";
+import PublicTalentTestimonialRequest from "./components/profiles/PublicTalentTestimonialRequest";
+
+
 const AppContent = () => {
   const location = useLocation();
-  const isAuthPage =
+
+  const publicTalentProfileRegex = /^\/[^/]+\/?$/;
+  const publicTalentPortfolioVersionRegex = /^\/([^/]+)\/[^/]+\/?$/;
+
+  const isPublicTestimonialRequest = /^\/testimonial-request\/[^/]+\/[^/]+\/?$/.test(location.pathname);
+
+  const reservedRoutes = new Set([
+    "/talents",
+    "/employers",
+    "/pricing",
+    "/how-it-works",
+    "/contact",
+    "/about-us",
+    "/blog",
+    "/privacy-policy",
+    "/terms-of-service",
+    "/testimonials",
+    "/find-talents",
+    "/feature-talents",
+    "/jobs",
+    "/talent-signup",
+    "/employer-signup",
+    "/signin",
+    "/forgot-password",
+    "/payment",
+    "/payment-success",
+    "/admin-signin",
+    "/admin-dashboard",
+    "/dashboard",
+    "/talent-dashboard",
+  ]);
+
+  const reservedVersionPrefixes = new Set([
+    "/blog",
+    "/jobs",
+    "/payment",
+    "/dashboard",
+    "/talent-dashboard",
+    "/admin-dashboard",
+    "/employer",
+  ]);
+
+  const versionMatch = location.pathname.match(
+    publicTalentPortfolioVersionRegex
+  );
+
+  const isPublicTalentPortfolioVersion =
+    Boolean(versionMatch) &&
+    !reservedVersionPrefixes.has(`/${versionMatch[1]}`);
+
+  const isPublicTalentProfile =
+    (publicTalentProfileRegex.test(location.pathname) &&
+      !reservedRoutes.has(location.pathname)) ||
+    /^\/[^/]+\/cv\/[^/]+\/?$/.test(location.pathname) ||
+    isPublicTalentPortfolioVersion ||
+    isPublicTestimonialRequest;
+
+  const isAuthPage = location.pathname.startsWith("/external-apply/") ||
     [
       "/talent-signup",
       "/employer-signup",
@@ -113,18 +186,21 @@ const AppContent = () => {
     ].includes(location.pathname) ||
     location.pathname.startsWith("/talent-dashboard/") ||
     location.pathname.startsWith("/dashboard/") ||
-    location.pathname.startsWith("/admin-dashboard/");
+    location.pathname.startsWith("/admin-dashboard/") ||
+    location.pathname.startsWith("/payment/") ||
+    location.pathname.startsWith("/employer/payment/");
 
   return (
     <div className="min-h-screen bg-[#0E0E10] text-white">
       <ScrollToTop />
-      {!isAuthPage && <Header />}
+      {!isAuthPage && !isPublicTalentProfile && <Header />}
       <AnimatePresence mode="wait">
         <Routes key={location.pathname} location={location}>
           <Route path="/" element={<QnduitLanding />} />
           <Route path="/talents" element={<ForTalents />} />
           <Route path="/employers" element={<ForEmployers />} />
           <Route path="/pricing" element={<PrincinPage />} />
+          <Route path="/how-it-works" element={<HowItWorksSection />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/about-us" element={<About />} />
           <Route path="/blog" element={<Blog />} />
@@ -133,8 +209,20 @@ const AppContent = () => {
           <Route path="/terms-of-service" element={<TermsOfService />} />
           <Route path="/testimonials" element={<FeaturedSuccessStories />} />
           <Route path="/find-talents" element={<TalentsSearchManager />} />
+          <Route path="/feature-talents" element={<TalentDirectory />} />
           <Route path="/jobs" element={<JobManager />} />
           <Route path="/jobs/:id" element={<JobDetails />} />
+          <Route path="/external-apply/:source/:jobId" element={<ExternalApplicationLaunch key={location.key} />} />
+          <Route
+            path="/testimonial-request/:username/:token"
+            element={<PublicTalentTestimonialRequest />}
+          />
+          <Route path="/:username/cv/:cvId" element={<PublicTalentCv />} />
+          <Route
+            path="/:username/:slug"
+            element={<PublicTalentPortfolioVersion />}
+          />
+          <Route path="/:username" element={<PublicTalentProfile />} />
           {/* SignIn/SignUp */}
           <Route path="/talent-signup" element={<TalentSignup />} />
           <Route path="/employer-signup" element={<EmployerSignup />} />
@@ -142,6 +230,19 @@ const AppContent = () => {
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/payment" element={<Payment />} />
           <Route path="/payment-success" element={<PaymentSuccess />} />
+          {/* Talent payment results */}
+          <Route path="/payment/success" element={<PaymentSuccess />} />
+          <Route path="/payment/cancelled" element={<PaymentCancelled />} />
+
+          {/* Employer payment results */}
+          <Route
+            path="/employer/payment/success"
+            element={<PaymentSuccess />}
+          />
+          <Route
+            path="/employer/payment/cancelled"
+            element={<PaymentCancelled />}
+          />
 
           {/* Protected routes */}
           <Route
@@ -250,7 +351,9 @@ const AppContent = () => {
             element={
               <ProtectedRoute>
                 <DashboardLayout>
-                  <Messages />
+                  <EmployerMessagingGate>
+                    <Messages />
+                  </EmployerMessagingGate>
                 </DashboardLayout>
               </ProtectedRoute>
             }
@@ -289,9 +392,7 @@ const AppContent = () => {
             path="/dashboard/talent-results"
             element={
               <ProtectedRoute>
-                <DashboardLayout>
-                  <TalentResultsWrapper />
-                </DashboardLayout>
+                <TalentResultsWrapper />
               </ProtectedRoute>
             }
           />
@@ -299,9 +400,7 @@ const AppContent = () => {
             path="/dashboard/talent-results/profile"
             element={
               <ProtectedRoute>
-                <DashboardLayout>
-                  <TalentResultsWrapper />
-                </DashboardLayout>
+                <TalentResultsWrapper />
               </ProtectedRoute>
             }
           />
@@ -369,6 +468,19 @@ const AppContent = () => {
               </AdminProtectedRoute>
             }
           />
+          <Route path="/admin-dashboard/admin-jobs" element={<AdminProtectedRoute><AdminDashboardLayout><ManageAdminJobs /></AdminDashboardLayout></AdminProtectedRoute>} />
+          <Route path="/admin-dashboard/blog" element={<AdminProtectedRoute><AdminDashboardLayout><ManageBlogs /></AdminDashboardLayout></AdminProtectedRoute>} />
+          <Route
+            path="/admin-dashboard/discount-codes"
+            element={
+              <AdminProtectedRoute>
+                <AdminDashboardLayout>
+                  <ManageDiscountCodes />
+                </AdminDashboardLayout>
+              </AdminProtectedRoute>
+            }
+          />
+          <Route path="/admin-dashboard/discount-codes/create" element={<Navigate to="/admin-dashboard/discount-codes?create=1" replace />} />
           <Route
             path="/admin-dashboard/subscription"
             element={
@@ -410,6 +522,9 @@ const AppContent = () => {
             }
           />
 
+          {/* Anything else: 404 page */}
+          <Route path="*" element={<NotFound />} />
+
           {/* Talent Dashboard Routes */}
           <Route
             path="/talent-dashboard/*"
@@ -421,8 +536,9 @@ const AppContent = () => {
           />
         </Routes>
       </AnimatePresence>
-      {!isAuthPage && <Footer />}
+      {!isAuthPage && !isPublicTalentProfile && <Footer />}
       <Toaster />
+      <SonnerToaster theme="dark" position="top-right" richColors closeButton />
     </div>
   );
 };

@@ -1,14 +1,15 @@
-import React, { useEffect, useRef, useState } from "react";
-import {
-  MoreVertical,
-  XCircle,
-  ArrowDownCircle,
-  Send,
-} from "lucide-react";
+import { useAdminSubscriptionAction } from "../hooks/useAdminSubscriptionAction";
+import { AdminDowngradeSubscriptionDialog } from "./AdminDowngradeSubscriptionDialog";
+import { useAdminCancellation } from "../hooks/useAdminCancellation";
+import { AdminCancelSubscriptionDialog } from "./AdminCancelSubscriptionDialog";
+import { useAdminInvoice } from "../hooks/useAdminInvoice";
+import { AdminInvoiceDialog } from "./AdminInvoiceDialog";
+import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import axios from "axios";
 import { ListToolbar } from "./ListToolbar";
 import { PaginationBar } from "./PaginationBar";
+import { SubscriptionActionMenu } from "./SubscriptionActionMenu";
 import { SubscriptionDetailModal } from "./SubscriptionDetailModal";
 import { API_BASE_URL } from "../utils/api";
 
@@ -35,7 +36,7 @@ const formatStatus = (status) => {
     active: "Active",
     pending: "Pending",
     past_due: "Past Due",
-    canceled: "Canceled",
+    canceled: "Cancelled",
     expired: "Expired",
   };
 
@@ -45,7 +46,7 @@ const formatStatus = (status) => {
 const statusStyle = {
   Active: "text-emerald-500",
   Expired: "text-red-500",
-  Canceled: "text-red-500",
+  Cancelled: "text-red-500",
   Pending: "text-yellow-500",
   "Past Due": "text-orange-500",
 };
@@ -75,85 +76,11 @@ const getAvatarUrl = (avatar) => {
   return avatar.url || null;
 };
 
-const RowMenu = ({ row }) => {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-
-  useEffect(() => {
-    const close = (e) => {
-      if (
-        ref.current &&
-        !ref.current.contains(e.target)
-      ) {
-        setOpen(false);
-      }
-    };
-
-    document.addEventListener("mousedown", close);
-
-    return () =>
-      document.removeEventListener(
-        "mousedown",
-        close
-      );
-  }, []);
-
-  return (
-    <div className="relative" ref={ref}>
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="text-gray-400 hover:text-white transition-colors p-1"
-      >
-        <MoreVertical className="w-4 h-4" />
-      </button>
-
-      {open && (
-        <div className="absolute right-0 mt-1 w-48 bg-[#2A2A2E] border border-white/10 rounded-lg shadow-xl overflow-hidden z-20 text-sm">
-          <button
-            onClick={() => {
-              toast.info(
-                "Subscription cancellation is not connected to the backend yet."
-              );
-              setOpen(false);
-            }}
-            className="w-full text-left px-4 py-2.5 text-red-500 hover:bg-white/10 transition-colors flex items-center gap-2"
-          >
-            <XCircle className="w-4 h-4" />
-            Cancel Subscription
-          </button>
-
-          <button
-            onClick={() => {
-              toast.info(
-                "Subscription downgrade is not connected to the backend yet."
-              );
-              setOpen(false);
-            }}
-            className="w-full text-left px-4 py-2.5 text-gray-200 hover:bg-white/10 transition-colors flex items-center gap-2"
-          >
-            <ArrowDownCircle className="w-4 h-4" />
-            Downgrade Subscription
-          </button>
-
-          <button
-            onClick={() => {
-              toast.info(
-                "Invoice sending is not connected to the backend yet."
-              );
-              setOpen(false);
-            }}
-            className="w-full text-left px-4 py-2.5 text-gray-200 hover:bg-white/10 transition-colors flex items-center gap-2"
-          >
-            <Send className="w-4 h-4" />
-            Send Invoice
-          </button>
-        </div>
-      )}
-    </div>
-  );
-};
-
 export const SubscribedCandidates = () => {
+  const invoice = useAdminInvoice();
+  const [revision, setRevision] = useState(0);
+  const cancellation = useAdminCancellation(() => setRevision(value => value + 1));
+  const downgrade = useAdminSubscriptionAction("downgrade");
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("newest");
@@ -174,7 +101,7 @@ export const SubscribedCandidates = () => {
 
     const loadCandidates = async () => {
       try {
-        setLoading(true);
+        if (!revision) setLoading(true);
 
         const response = await axios.get(
           `${API_BASE_URL}/api/admin/subscriptions`,
@@ -187,14 +114,11 @@ export const SubscribedCandidates = () => {
               sort,
             },
             headers: getAuthHeaders(),
-          }
+          },
         );
 
         if (!response.data.success) {
-          throw new Error(
-            response.data.message ||
-              "Failed to load candidates"
-          );
+          throw new Error(response.data.message || "Failed to load candidates");
         }
 
         if (cancelled) return;
@@ -207,20 +131,17 @@ export const SubscribedCandidates = () => {
             limit: 10,
             total: 0,
             totalPages: 1,
-          }
+          },
         );
       } catch (error) {
         if (cancelled) return;
 
-        console.error(
-          "Failed to load subscribed candidates:",
-          error
-        );
+        console.error("Failed to load subscribed candidates:", error);
 
         toast.error(
           error.response?.data?.message ||
             error.message ||
-            "Failed to load subscribed candidates"
+            "Failed to load subscribed candidates",
         );
       } finally {
         if (!cancelled) {
@@ -234,7 +155,7 @@ export const SubscribedCandidates = () => {
     return () => {
       cancelled = true;
     };
-  }, [page, search, sort]);
+  }, [page, search, sort, revision]);
 
   const handleSearchChange = (value) => {
     setSearch(value);
@@ -248,6 +169,9 @@ export const SubscribedCandidates = () => {
 
   return (
     <div className="min-h-screen bg-[#0E0E10] p-4 md:p-6 lg:p-8">
+      <AdminInvoiceDialog flow={invoice} />
+      <AdminCancelSubscriptionDialog flow={cancellation} />
+      <AdminDowngradeSubscriptionDialog flow={downgrade} />
       <div className="flex items-center gap-3 mb-6">
         <div className="w-1 h-8 bg-blue-600 rounded-full" />
 
@@ -270,29 +194,17 @@ export const SubscribedCandidates = () => {
           <table className="w-full min-w-[760px]">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-gray-500 border-b border-white/5">
-                <th className="pb-3 font-medium">
-                  Name
-                </th>
+                <th className="pb-3 font-medium">Name</th>
 
-                <th className="pb-3 font-medium">
-                  Email
-                </th>
+                <th className="pb-3 font-medium">Email</th>
 
-                <th className="pb-3 font-medium">
-                  Plan Type
-                </th>
+                <th className="pb-3 font-medium">Plan Type</th>
 
-                <th className="pb-3 font-medium">
-                  Start date
-                </th>
+                <th className="pb-3 font-medium">Start date</th>
 
-                <th className="pb-3 font-medium">
-                  Status
-                </th>
+                <th className="pb-3 font-medium">Status</th>
 
-                <th className="pb-3 font-medium text-right">
-                  Actions
-                </th>
+                <th className="pb-3 font-medium text-right">Actions</th>
               </tr>
             </thead>
 
@@ -319,10 +231,7 @@ export const SubscribedCandidates = () => {
                 </tr>
               ) : (
                 rows.map((row) => (
-                  <tr
-                    key={row.id}
-                    className="text-sm"
-                  >
+                  <tr key={row.id} className="text-sm">
                     <td className="py-4 pr-4 text-white font-medium whitespace-nowrap">
                       {row.name || "-"}
                     </td>
@@ -341,9 +250,7 @@ export const SubscribedCandidates = () => {
 
                     <td
                       className={`py-4 pr-4 font-medium whitespace-nowrap ${
-                        statusStyle[
-                          formatStatus(row.status)
-                        ] || "text-gray-400"
+                        statusStyle[formatStatus(row.status)] || "text-gray-400"
                       }`}
                     >
                       {formatStatus(row.status)}
@@ -351,12 +258,10 @@ export const SubscribedCandidates = () => {
 
                     <td className="py-4">
                       <div className="flex items-center justify-end gap-2">
-                        <RowMenu row={row} />
+                        <SubscriptionActionMenu onDowngrade={trigger => downgrade.open(row, trigger)} onCancel={trigger => cancellation.open(row, trigger)} onSendInvoice={trigger => invoice.open(row, trigger)} />
 
                         <button
-                          onClick={() =>
-                            setActive(row)
-                          }
+                          onClick={() => setActive(row)}
                           className="px-4 py-2 rounded-lg bg-[#2A2A2E] hover:bg-blue-600 text-white text-xs font-medium transition-colors whitespace-nowrap"
                         >
                           View Details

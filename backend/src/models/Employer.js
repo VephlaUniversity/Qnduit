@@ -59,18 +59,32 @@ const employerSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
-    verificationCode: { 
-      type: String 
+    // Admin badge only. isVerified remains the legacy email/login/access flag.
+    verificationBadgeOverride: { type: Boolean, default: null },
+    verificationBadgeDecidedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin", select: false },
+    verificationBadgeDecidedAt: { type: Date, select: false },
+    verificationCode: {
+      type: String
     },
-    isVerified: { 
-      type: Boolean, 
-      default: false 
+    isVerified: {
+      type: Boolean,
+      default: false
     },
     accountStatus: {
       type: String,
       enum: ["active", "suspended"],
       default: "active",
       index: true,
+    },
+    resetPasswordToken: {
+      type: String,
+      default: undefined,
+      select: false,
+    },
+    resetPasswordExpires: {
+      type: Date,
+      default: undefined,
+      select: false,
     },
     createdAt: {
       type: Date,
@@ -154,13 +168,15 @@ const employerSchema = new mongoose.Schema(
       }
     ],
 
+    // Serialization version for transaction-based job admission, not a quota count.
+    jobCreationVersion: { type: Number, default: 0, select: false },
     planExpiresAt: Date,
 
     paystackReference: String,
 
     isTrial: {
       type: Boolean,
-      default: true, 
+      default: true,
     },
 
     trialEndsAt: Date,

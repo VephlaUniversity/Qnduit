@@ -7,7 +7,9 @@ import {
   UsersRound,
   Building2,
   Briefcase,
+  FileText,
   ClipboardCheck,
+  Tag,
   LifeBuoy,
   LogOut,
   Menu,
@@ -31,10 +33,17 @@ const menuItems = [
     path: "/admin-dashboard/employers",
   },
   { icon: Briefcase, label: "Manage Jobs", path: "/admin-dashboard/jobs" },
+  { icon: Briefcase, label: "Admin Jobs", path: "/admin-dashboard/admin-jobs" },
+  { icon: FileText, label: "Blog Management", path: "/admin-dashboard/blog" },
   {
     icon: ClipboardCheck,
     label: "Subscription & Plans",
     path: "/admin-dashboard/subscription",
+  },
+  {
+    icon: Tag,
+    label: "Discount Codes",
+    path: "/admin-dashboard/discount-codes",
   },
   {
     icon: LifeBuoy,
@@ -68,6 +77,8 @@ export const AdminDashboardLayout = ({ children }) => {
           <div className="flex items-center gap-4">
             <button
               onClick={toggleSidebar}
+              aria-label={sidebarOpen ? "Close admin navigation" : "Open admin navigation"}
+              aria-expanded={sidebarOpen}
               className="lg:hidden text-white hover:text-blue-400 transition-colors"
             >
               {sidebarOpen ? (
@@ -80,16 +91,21 @@ export const AdminDashboardLayout = ({ children }) => {
               onClick={() => navigate("/admin-dashboard")}
               className="flex items-center gap-2 text-white"
             >
-              <img src="/images/dashboard-logo.png" alt="" className="w-5" />
+              <img src="/images/dashboard-logo.svg" alt="" className="w-5" />
               <span className="text-xl">QNDUIT</span>
             </button>
           </div>
 
           {/* Right */}
           <div className="flex items-center gap-3">
-            <button className="hidden sm:flex text-gray-400 hover:text-white transition-colors">
+            <NavLink
+              to="/admin-dashboard/support"
+              aria-label="Help and support"
+              title="Help and support"
+              className="hidden sm:flex text-gray-400 hover:text-white transition-colors"
+            >
               <HelpCircle className="w-5 h-5" />
-            </button>
+            </NavLink>
 
             <NotificationPop>
               <button className="text-gray-400 hover:text-white transition-colors relative">

@@ -1,9 +1,9 @@
+import { talentFields as pickTalentFields, talentLocation } from "../utils/talentLocation.js";
 import mongoose from "mongoose";
 import Follow from "../models/Follow.js";
 import Talent from "../models/Talent.js";
 import Employer from "../models/Employer.js";
 import EmployerTalentFollow from "../models/EmployerTalentFollow.js";
-
 
 const escapeRegex = (value = "") =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -29,7 +29,14 @@ const employerFields =
   "companyName displayName email location companyIndustry categories tags logo profileURL accountType";
 
 const talentFields =
-  "firstName lastName fullName email jobTitle location categories tags avatar qualification experienceTime aboutMe";
+  "firstName lastName fullName email jobTitle city country categories tags avatar qualification experienceTime aboutMe showProfile accountStatus isVerified";
+
+// Preserve relationships and public row fields; only indicate whether navigation is available.
+const talentListFields = (talent) => {
+  const { showProfile, accountStatus, isVerified } = talent;
+  const fields = pickTalentFields(talent, "_id firstName lastName fullName email jobTitle categories tags avatar qualification experienceTime aboutMe");
+  return { ...fields, location: talentLocation(talent), profileAvailable: Boolean(isVerified) && accountStatus !== "suspended" && showProfile !== "hidden" };
+};
 
 const employerName = (employer) =>
   employer.displayName || employer.companyName || "Employer";
@@ -69,7 +76,8 @@ const talentSearchConditions = (q) => {
       { lastName: regex },
       { email: regex },
       { jobTitle: regex },
-      { location: regex },
+      { city: regex },
+      { country: regex },
       { categories: regex },
       { tags: regex },
     ],
@@ -343,7 +351,7 @@ export const getEmployerFollowers = async (req, res) => {
       data: follows
         .filter((item) => item.talent)
         .map((item) => ({
-          ...item.talent,
+          ...talentListFields(item.talent),
           id: String(item.talent._id),
           name: talentName(item.talent),
           followedAt: item.createdAt,
@@ -475,7 +483,7 @@ export const getEmployerFollowingTalents = async (req, res) => {
       data: follows
         .filter((item) => item.talent)
         .map((item) => ({
-          ...item.talent,
+          ...talentListFields(item.talent),
           id: String(item.talent._id),
           name: talentName(item.talent),
           isFollowing: true,

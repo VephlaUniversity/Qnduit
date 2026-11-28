@@ -1,6 +1,22 @@
 import { PlanCard } from "./PlanCards";
+import { usePlanAction } from "./hooks/usePlanAction";
 
-export const EmployerPlans = ({ selectedPlan, onSelectPlan, onPlanAction }) => {
+export const EmployerPlans = ({
+  selectedPlan,
+  onSelectPlan,
+  onPlanAction,
+  alwaysActive = false,
+  showPayLater = true,
+  requestMode = false,
+  upgradePlans = [],
+  currentPlan,
+  disabled = false,
+}) => {
+  const { pending, submit } = usePlanAction(onPlanAction);
+  const planOrder = ["free", "bronze", "silver", "platinum"];
+  const unavailable = plan => plan === currentPlan || planOrder.indexOf(plan) > planOrder.indexOf(currentPlan) && !upgradePlans.includes(plan);
+  const requestLabel = plan => plan === currentPlan ? "Current plan" : planOrder.indexOf(plan) > planOrder.indexOf(currentPlan) ? "Upgrade" : "Downgrade";
+
   const bronzeIcon = (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -74,8 +90,12 @@ export const EmployerPlans = ({ selectedPlan, onSelectPlan, onPlanAction }) => {
         ctaText="Post My Jobs Now →"
         isSelected={selectedPlan === "bronze"}
         onSelect={onSelectPlan}
-        onCTAClick={onPlanAction}
+        onCTAClick={submit}
+        pending={pending || disabled || requestMode && unavailable("bronze")}
+        primaryLabel={requestMode ? requestLabel("bronze") : undefined}
         variant="default"
+        alwaysActive={alwaysActive}
+        showPayLater={showPayLater}
       />
 
       <PlanCard
@@ -92,8 +112,12 @@ export const EmployerPlans = ({ selectedPlan, onSelectPlan, onPlanAction }) => {
         ctaText="Start Contacting Talent →"
         isSelected={selectedPlan === "silver"}
         onSelect={onSelectPlan}
-        onCTAClick={onPlanAction}
+        onCTAClick={submit}
+        pending={pending || disabled || requestMode && unavailable("silver")}
+        primaryLabel={requestMode ? requestLabel("silver") : undefined}
         variant="highlighted"
+        alwaysActive={alwaysActive}
+        showPayLater={showPayLater}
       />
 
       <PlanCard
@@ -110,8 +134,12 @@ export const EmployerPlans = ({ selectedPlan, onSelectPlan, onPlanAction }) => {
         ctaText="Get Full Access Now →"
         isSelected={selectedPlan === "platinum"}
         onSelect={onSelectPlan}
-        onCTAClick={onPlanAction}
+        onCTAClick={submit}
+        pending={pending || disabled || requestMode && unavailable("platinum")}
+        primaryLabel={requestMode ? requestLabel("platinum") : undefined}
         variant="default"
+        alwaysActive={alwaysActive}
+        showPayLater={showPayLater}
       />
     </div>
   );

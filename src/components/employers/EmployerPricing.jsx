@@ -1,21 +1,11 @@
 import { motion } from "framer-motion";
 import { EmployerPlans } from "../EmployerPlans";
-import { useNavigate } from "react-router-dom";
+import { useEmployerPlanAction } from "../hooks/useEmployerPlanAction";
 import { useState } from "react";
 
 export const EmployerPricing = () => {
   const [selectedPlan, setSelectedPlan] = useState("");
-  const navigate = useNavigate();
-
-  const handlePlanAction = (planType) => {
-    if (planType === "bronze") {
-      navigate("/payment", { state: { plan: planType, price: 6.99 } });
-    } else if (planType === "silver") {
-      navigate("/payment", { state: { plan: planType, price: 8.99 } });
-    } else if (planType === "platinum") {
-      navigate("/payment", { state: { plan: planType, price: 12.99 } });
-    }
-  };
+  const handlePlanAction = useEmployerPlanAction();
 
   return (
     <section className="max-w-7xl mx-auto px-6 lg:px-8 py-20">
@@ -43,6 +33,7 @@ export const EmployerPricing = () => {
           selectedPlan={selectedPlan}
           onSelectPlan={setSelectedPlan}
           onPlanAction={handlePlanAction}
+          alwaysActive
         />
       </motion.div>
     </section>

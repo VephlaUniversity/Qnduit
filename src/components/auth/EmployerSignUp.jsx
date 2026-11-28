@@ -1,4 +1,6 @@
+import { useEmployerPlanAction } from "../hooks/useEmployerPlanAction";
 import React, { useState } from "react";
+import "./authEnter.css";
 import { AuthHeader } from "./AuthHeader";
 import { EmployerPlans } from "../EmployerPlans";
 import {
@@ -13,12 +15,19 @@ import {
   Building,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { COUNTRIES } from "../data/countries";
 import axios from "axios";
+import { toast } from "sonner";
+import ButtonSpinner from "../utils/ButtonSpinner";
+import { useBusyAction } from "../utils/useBusyAction";
+import { friendlyError, safeText } from "../utils/userMessage";
 import { API_BASE_URL } from "../utils/api";
+import { useAuth } from "../hooks/useAuth";
+import { browserSessions } from "../utils/requestSafety";
 
 export const EmployerSignup = () => {
+  const { busy, run } = useBusyAction();
   const [currentStep, setCurrentStep] = useState(1);
-  const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState({
     email: "",
     firstName: "",
@@ -38,6 +47,18 @@ export const EmployerSignup = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState({});
   const navigate = useNavigate();
+  const { verifySignup } = useAuth();
+  const [signupOwner, setSignupOwner] = useState(null);
+  const handlePlanSelection = useEmployerPlanAction(signupOwner, {
+    directCheckout: true,
+  });
+  const signupSession = () =>
+    browserSessions().find(
+      (owner) =>
+        signupOwner &&
+        owner.actor === signupOwner.actor &&
+        owner.token === signupOwner.token,
+    );
 
   const handleInputChange = (field, value) => {
     setFormData({ ...formData, [field]: value });
@@ -45,115 +66,58 @@ export const EmployerSignup = () => {
 
   const handleVerifyEmail = async () => {
     try {
-      const res = await axios.post(`${API_BASE_URL}/api/employers/verify`, {
+      const verified = await verifySignup("employer", {
         email: formData.email,
         verificationCode: formData.verificationCode,
       });
 
-      if (res.data.success) {
-        localStorage.setItem("token", res.data.token);
-        alert("Email verified successfully!");
-        setCurrentStep(3);
-      } else {
-        alert(res.data.message);
-      }
+      setSignupOwner({
+        actor: `employer:${verified.user.id}`,
+        token: verified.token,
+      });
+      toast.success("Email verified successfully!");
+      setCurrentStep(3);
     } catch (err) {
-      console.error("Verification failed:", err);
-    }
-  };
-
-  const handlePlanSelection = async (planType, actionType) => {
-    const token = localStorage.getItem("token");
-
-    if (!planType) {
-      alert("Please select a plan first");
-      return;
-    }
-
-    try {
-      setLoading(true);
-
-      if (actionType === "payNow") {
-        const res = await axios.post(
-          `${API_BASE_URL}/api/payments/employer/create-checkout`,
-          {
-            plan: planType,
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
+      if (!axios.isCancel(err) && err.code !== "ERR_CANCELED")
+        toast.error(
+          friendlyError(err, "Unable to verify your email. Please try again."),
         );
-
-        if (res.data?.free) {
-          navigate("/employer/dashboard");
-          return;
-        }
-
-        if (res.data?.checkoutUrl) {
-          window.location.href = res.data.checkoutUrl;
-          return;
-        }
-
-        throw new Error("Stripe checkout link not received");
-      }
-
-      if (actionType === "payLater") {
-        const res = await axios.post(
-          `${API_BASE_URL}/api/payments/employer/pay-later`,
-          {
-            plan: planType,
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
-        );
-
-        if (res.data?.success) {
-          alert("Your plan has been saved. You can complete payment later.");
-          navigate("/dashboard");
-          return;
-        }
-
-        throw new Error(
-          res.data?.message || "Unable to save your plan"
-        );
-      }
-
-    } catch (err) {
-      console.error("Plan action error:", err);
-
-      alert(
-        err?.response?.data?.message ||
-          err.message ||
-          "Something went wrong. Please try again."
-      );
-    } finally {
-      setLoading(false);
     }
   };
 
   const handleAccountTypeContinue = async () => {
-    const token = localStorage.getItem("token");
-    const employerId = localStorage.getItem("employerId");
+    const token = signupSession()?.token;
+    if (!token) return toast.error("Please sign in again before continuing.");
 
     try {
       const res = await axios.put(
         `${API_BASE_URL}/api/employers/update`,
-        formData,
+        {
+          updateContext: "account-details",
+          accountType: formData.accountType,
+          ...(formData.accountType === "institutional"
+            ? {
+              companyName: formData.companyName,
+              aboutCompany: formData.aboutCompany,
+              companyWebsite: formData.companyWebsite,
+              companyIndustry: formData.companyIndustry,
+              location: formData.location,
+            }
+            : {
+              displayName: formData.displayName,
+              aboutYou: formData.aboutYou,
+            }),
+        },
         {
           headers: {
             Authorization: `Bearer ${token}`,
-            "Content-Type": "multipart/form-data",
+            "Content-Type": "application/json",
           },
-        }
+        },
       );
 
       if (res.data.success) {
-        alert("Profile updated successfully!");
+        toast.success("Profile updated successfully!");
 
         if (currentStep === 3) {
           setCurrentStep(4);
@@ -167,6 +131,7 @@ export const EmployerSignup = () => {
   };
 
   const handleSubmit = async () => {
+    if (!validateStep()) return;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/employers/signup`, {
         email: formData.email,
@@ -177,10 +142,15 @@ export const EmployerSignup = () => {
 
       if (res.data.success) {
         localStorage.setItem("employerId", res.data.employerId);
-        alert("Verification code sent to your email");
+        toast.success("Verification code sent to your email");
         setCurrentStep(2);
       } else {
-        alert(res.data.message);
+        toast.error(
+          safeText(
+            res.data.message,
+            "We couldn't complete that step. Please try again.",
+          ),
+        );
       }
     } catch (err) {
       console.error("Signup error:", err);
@@ -218,12 +188,6 @@ export const EmployerSignup = () => {
     return Object.keys(newErrors).length === 0;
   };
 
-  const nextStep = () => {
-    if (validateStep()) {
-      setCurrentStep(currentStep + 1);
-    }
-  };
-
   const prevStep = () => {
     if (currentStep > 1) {
       setCurrentStep(currentStep - 1);
@@ -239,7 +203,7 @@ export const EmployerSignup = () => {
       {currentStep > 1 && (
         <button
           onClick={prevStep}
-          className="absolute top-30 left-6 text-white hover:text-blue-400 flex items-center gap-2 transition-colors"
+          className="auth-enter-back absolute top-30 left-6 text-white hover:text-blue-400 flex items-center gap-2 transition-colors"
         >
           <ArrowLeft className="w-5 h-5" />
           <span>Previous Page</span>
@@ -248,7 +212,7 @@ export const EmployerSignup = () => {
 
       <div className="container mx-auto min-h-[calc(100vh-80px)] py-8 px-4">
         {currentStep === 1 && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <User className="w-8 h-8 text-blue-600" />
@@ -375,17 +339,25 @@ export const EmployerSignup = () => {
               </div>
 
               <button
-                onClick={handleSubmit}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors"
+                onClick={() => run("register", handleSubmit)}
+                disabled={!!busy}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Create account as Employer
+                {busy === "register" ? (
+                  <>
+                    <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                    Creating account…
+                  </>
+                ) : (
+                  <>Create account as Employer</>
+                )}
               </button>
             </div>
           </div>
         )}
 
         {currentStep === 2 && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <Mail className="w-8 h-8 text-blue-600" />
@@ -441,16 +413,24 @@ export const EmployerSignup = () => {
             )}
 
             <button
-              onClick={handleVerifyEmail}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium transition-colors"
+              onClick={() => run("verify", handleVerifyEmail)}
+              disabled={!!busy}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              Verify email address
+              {busy === "verify" ? (
+                <>
+                  <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                  Verifying…
+                </>
+              ) : (
+                <>Verify email address</>
+              )}
             </button>
           </div>
         )}
 
         {currentStep === 3 && (
-          <div className="w-full max-w-2xl mx-auto">
+          <div className="auth-enter w-full max-w-2xl mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <Briefcase className="w-8 h-8 text-blue-600" />
@@ -468,7 +448,7 @@ export const EmployerSignup = () => {
                 onClick={() =>
                   handleInputChange("accountType", "institutional")
                 }
-                className={`p-8 cursor-pointer transition-all rounded-lg border ${
+                className={`relative min-h-[22rem] overflow-hidden p-8 cursor-pointer transition-all rounded-lg border ${
                   formData.accountType === "institutional"
                     ? "bg-blue-600/5 border-blue-600"
                     : "bg-transparent border-gray-700 hover:border-gray-600"
@@ -478,12 +458,13 @@ export const EmployerSignup = () => {
                 <p className="text-gray-400 text-sm mb-6">
                   For Organizations, and corporate guys
                 </p>
-                <div className="flex justify-end relative left-8 bottom-[-33px]">
+                <div className="pointer-events-none absolute bottom-0 right-0 flex">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    width="152"
-                    height="110"
-                    viewBox="0 0 152 110"
+                    width="150"
+                    height="127"
+                    viewBox="12 9 150 127"
+                    className="block"
                     fill="none"
                   >
                     <path
@@ -524,7 +505,7 @@ export const EmployerSignup = () => {
 
               <div
                 onClick={() => handleInputChange("accountType", "individual")}
-                className={`p-8 cursor-pointer transition-all rounded-lg border ${
+                className={`relative min-h-[22rem] overflow-hidden p-8 cursor-pointer transition-all rounded-lg border ${
                   formData.accountType === "individual"
                     ? "bg-blue-600/5 border-blue-600"
                     : "bg-transparent border-gray-700 hover:border-gray-600"
@@ -534,12 +515,13 @@ export const EmployerSignup = () => {
                 <p className="text-gray-400 text-sm mb-6">
                   For Hiring as a personal individual for gigs
                 </p>
-                <div className="flex justify-end relative left-8 bottom-[-33px]">
+                <div className="pointer-events-none absolute bottom-0 right-0 flex">
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    width="212"
-                    height="198"
-                    viewBox="0 0 212 198"
+                    width="198"
+                    height="143"
+                    viewBox="7 25 198 143"
+                    className="block"
                     fill="none"
                   >
                     <path
@@ -660,17 +642,24 @@ export const EmployerSignup = () => {
             </div>
 
             <button
-              onClick={handleAccountTypeContinue}
-              disabled={!formData.accountType}
+              onClick={() => run("account", handleAccountTypeContinue)}
+              disabled={!formData.accountType || !!busy}
               className="w-full max-w-md mx-auto block bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium disabled:opacity-50 transition-colors"
             >
-              Continue as {formData.accountType || "..."}
+              {busy === "account" ? (
+                <>
+                  <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                  Please wait…
+                </>
+              ) : (
+                <>Continue as {formData.accountType || "..."}</>
+              )}
             </button>
           </div>
         )}
 
         {currentStep === 4 && formData.accountType === "institutional" && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <Building className="w-8 h-8 text-blue-600" />
@@ -772,37 +761,42 @@ export const EmployerSignup = () => {
                     }
                     className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg px-4 focus:outline-none focus:border-blue-600"
                   >
-                    <option value="" className="bg-[#1a2942]">
-                      Select
+                    <option value="" disabled className="bg-[#1a2942]">
+                      Select your country
                     </option>
-                    <option value="us" className="bg-[#1a2942]">
-                      United States
-                    </option>
-                    <option value="uk" className="bg-[#1a2942]">
-                      United Kingdom
-                    </option>
-                    <option value="canada" className="bg-[#1a2942]">
-                      Canada
-                    </option>
-                    <option value="australia" className="bg-[#1a2942]">
-                      Australia
-                    </option>
+                    {COUNTRIES.map((country) => (
+                      <option
+                        key={country}
+                        value={country}
+                        className="bg-[#1a2942]"
+                      >
+                        {country}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
 
               <button
-                onClick={handleAccountTypeContinue}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors"
+                onClick={() => run("account", handleAccountTypeContinue)}
+                disabled={!!busy}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Create account as Employer
+                {busy === "account" ? (
+                  <>
+                    <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                    Please wait…
+                  </>
+                ) : (
+                  <>Create account as Employer</>
+                )}
               </button>
             </div>
           </div>
         )}
 
         {currentStep === 4 && formData.accountType === "individual" && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <Building className="w-8 h-8 text-blue-600" />
@@ -857,36 +851,41 @@ export const EmployerSignup = () => {
                   }
                   className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg px-4 focus:outline-none focus:border-blue-600"
                 >
-                  <option value="" className="bg-[#1a2942]">
-                    United States
+                  <option value="" disabled className="bg-[#1a2942]">
+                    Select your country
                   </option>
-                  <option value="us" className="bg-[#1a2942]">
-                    United States
-                  </option>
-                  <option value="uk" className="bg-[#1a2942]">
-                    United Kingdom
-                  </option>
-                  <option value="canada" className="bg-[#1a2942]">
-                    Canada
-                  </option>
-                  <option value="australia" className="bg-[#1a2942]">
-                    Australia
-                  </option>
+                  {COUNTRIES.map((country) => (
+                    <option
+                      key={country}
+                      value={country}
+                      className="bg-[#1a2942]"
+                    >
+                      {country}
+                    </option>
+                  ))}
                 </select>
               </div>
 
               <button
-                onClick={handleAccountTypeContinue}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors"
+                onClick={() => run("account", handleAccountTypeContinue)}
+                disabled={!!busy}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Continue as a Individual
+                {busy === "account" ? (
+                  <>
+                    <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                    Please wait…
+                  </>
+                ) : (
+                  <>Continue as a Individual</>
+                )}
               </button>
             </div>
           </div>
         )}
 
         {currentStep === 5 && (
-          <div className="w-full max-w-5xl mx-auto">
+          <div className="auth-enter w-full max-w-5xl mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <DollarSign className="w-8 h-8 text-blue-600" />

@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   MapPin,
   Edit,
   Star,
-  Heart,
+  Trash2,
+  Loader2,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -15,6 +16,12 @@ import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import axios from "axios";
 import { API_BASE_URL } from "../utils/api";
+import { formatJobDeadline } from "../utils/jobDeadline";
+import { useEmployerJobs } from "../hooks/useEmployerJobs";
+import { profileImageUrl } from "../profiles/profileApi";
+import { hasValidCoordinates } from "../utils/employerProfileValidation";
+import { sanitizeEmployerAbout } from "../utils/sanitizeEmployerAbout";
+import { getYouTubeVideoId } from "../utils/youtube";
 
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -25,22 +32,27 @@ L.Icon.Default.mergeOptions({
 });
 
 // Helper function to extract YouTube video ID
-const getYouTubeVideoId = (url) => {
-  if (!url) return null;
-  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
-  const match = url.match(regExp);
-  return match && match[2].length === 11 ? match[2] : null;
-};
 
 export const EmployerProfile = () => {
   const navigate = useNavigate();
   const [profile, setProfile] = useState(null);
-  const [availableJobs, setAvailableJobs] = useState([]);
+  const aboutCompanyHtml = useMemo(() => sanitizeEmployerAbout(profile?.aboutCompany), [profile?.aboutCompany]);
+  const { jobs: allJobs, deleteJob, loaded: jobsLoaded } = useEmployerJobs();
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const RECENT_JOBS = 5;
+  const recentJobs = [...allJobs]
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice(0, RECENT_JOBS);
   const [currentGalleryIndex, setCurrentGalleryIndex] = useState(0);
 
   useEffect(() => {
 
     const fetchProfile = async () => {
+      setProfileLoading(true);
+      setLoadError("");
       try {
 
         const user = JSON.parse(localStorage.getItem("user"));
@@ -61,12 +73,15 @@ export const EmployerProfile = () => {
 
       } catch (error) {
         console.log("Profile fetch error:", error);
+        setLoadError("We couldn't load your profile. Please try again.");
+      } finally {
+        setProfileLoading(false);
       }
     };
 
     fetchProfile();
 
-  }, []);
+  }, [reloadKey]);
 
   const socialIconMap = {
     facebook: Facebook,
@@ -78,12 +93,28 @@ export const EmployerProfile = () => {
   };
 
   const activeSocials = profile
-    ? Object.entries(profile.socialNetworks || {}).filter(([_, url]) => url)
+    ? Object.entries(profile.socialNetworks || {}).filter(([, url]) => url)
     : [];
 
   const youtubeVideoId = getYouTubeVideoId(profile?.introVideo);
+  const website = typeof profile?.companyWebsite === "string" ? profile.companyWebsite.trim() : "";
+  let websiteHref = "";
+  try {
+    const url = new URL(website);
+    if (website.toLowerCase().startsWith("https://") && url.protocol === "https:"
+      && url.hostname && !url.username && !url.password
+      && !Array.from(website).some(char => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127)) {
+      websiteHref = website;
+    }
+  } catch { /* Missing or invalid websites remain plain text. */ }
 
-  const galleryItems = profile?.gallery || [];
+  // The introduction video is the first slide, followed by uploaded media.
+  const galleryItems = [
+    ...(youtubeVideoId
+      ? [{ type: "youtube", id: youtubeVideoId, url: `youtube:${youtubeVideoId}` }]
+      : []),
+    ...(profile?.gallery || []),
+  ];
   const hasGallery = galleryItems.length > 0;
 
   const handlePreviousGallery = () => {
@@ -102,6 +133,38 @@ export const EmployerProfile = () => {
     setCurrentGalleryIndex(index);
   };
 
+  if (profileLoading || loadError) {
+    return (
+      <div className="p-4 md:p-6 lg:p-8">
+        <div className="flex items-center gap-3 mb-6">
+          <div className="w-1 h-8 bg-blue-600 rounded-full"></div>
+          <h1 className="text-2xl md:text-3xl font-semibold text-white">
+            Profile
+          </h1>
+        </div>
+        <div className="bg-[#1A1A1E] rounded-lg border border-white/5 p-10 flex flex-col items-center justify-center gap-4 text-gray-400">
+          {profileLoading ? (
+            <>
+              <Loader2 className="w-6 h-6 animate-spin" />
+              <span>Loading your profile...</span>
+            </>
+          ) : (
+            <>
+              <p>{loadError}</p>
+              <button
+                type="button"
+                onClick={() => setReloadKey((key) => key + 1)}
+                className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors"
+              >
+                Try again
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 md:p-6 lg:p-8">
       <div className="flex items-center gap-3 mb-6">
@@ -114,11 +177,11 @@ export const EmployerProfile = () => {
       <div className="bg-[#1A1A1E] rounded-lg p-6 border border-white/5 mb-6">
         {/* Profile Header */}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-6">
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 items-center gap-4">
             <div className="w-20 h-20 rounded-lg bg-gray-600 flex-shrink-0 overflow-hidden">
               {profile?.logo ? (
                 <img
-                  src={`${API_BASE_URL}${profile.logo}`}
+                  src={profileImageUrl(profile.logo)}
                   alt="Logo"
                   className="w-full h-full object-cover"
                 />
@@ -131,9 +194,11 @@ export const EmployerProfile = () => {
                 <h2 className="text-xl font-semibold text-white">
                   {profile?.companyName || "Company Name"}
                 </h2>
-                <div className="w-5 h-5 bg-blue-600 rounded-full flex items-center justify-center">
-                  <span className="text-white text-xs">✓</span>
-                </div>
+                {profile?.hasVerificationBadge === true && (
+                  <div className="w-5 h-5 bg-blue-600 rounded-full flex items-center justify-center" role="img" aria-label="Admin verification badge">
+                    <span className="text-white text-xs">✓</span>
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2 text-gray-400 text-sm mt-1">
                 <MapPin className="w-4 h-4" />
@@ -152,12 +217,12 @@ export const EmployerProfile = () => {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left Column - Company Info */}
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             {/* Map - shows saved location */}
-            {profile?.lat && profile?.lng && (
+            {hasValidCoordinates(profile?.lat, profile?.lng) && (
               <div
-                className="rounded-lg overflow-hidden"
-                style={{ height: "200px", zIndex: 0 }}
+                className="relative isolate z-0 rounded-lg overflow-hidden"
+                style={{ height: "200px" }}
               >
                 <MapContainer
                   center={[parseFloat(profile.lat), parseFloat(profile.lng)]}
@@ -189,26 +254,28 @@ export const EmployerProfile = () => {
 
             {/* Company Details */}
             <div className="space-y-3 text-sm">
-              <div className="flex justify-between">
+              <div className="flex items-start justify-between gap-3 [&>span:first-child]:shrink-0 [&>:last-child]:min-w-0 [&>:last-child]:text-right [&>:last-child]:[overflow-wrap:anywhere]">
                 <span className="text-gray-400">Website</span>
-                <a
-                  href={`https://${profile?.website}`}
+                {websiteHref ? <a
+                  href={websiteHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="text-blue-500 hover:underline"
                 >
-                  {profile?.companyWebsite || "N/A"}
-                </a>
+                  {website}
+                </a> : <span className="text-white">{website || "N/A"}</span>}
               </div>
-              <div className="flex justify-between">
+              <div className="flex items-start justify-between gap-3 [&>span:first-child]:shrink-0 [&>:last-child]:min-w-0 [&>:last-child]:text-right [&>:last-child]:[overflow-wrap:anywhere]">
                 <span className="text-gray-400">Email</span>
-                <span className="text-white">{profile?.email || "N/A"}</span>
+                <span className="text-white">{profile?.companyEmail || "N/A"}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex items-start justify-between gap-3 [&>span:first-child]:shrink-0 [&>:last-child]:min-w-0 [&>:last-child]:text-right [&>:last-child]:[overflow-wrap:anywhere]">
                 <span className="text-gray-400">Industry</span>
                 <span className="text-white">
                   {profile?.categories?.[0] || "N/A"}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex items-start justify-between gap-3 [&>span:first-child]:shrink-0 [&>:last-child]:min-w-0 [&>:last-child]:text-right [&>:last-child]:[overflow-wrap:anywhere]">
                 <span className="text-gray-400">Company size</span>
                 <span className="text-white">
                   {profile?.companySize
@@ -216,13 +283,13 @@ export const EmployerProfile = () => {
                     : "N/A"}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex items-start justify-between gap-3 [&>span:first-child]:shrink-0 [&>:last-child]:min-w-0 [&>:last-child]:text-right [&>:last-child]:[overflow-wrap:anywhere]">
                 <span className="text-gray-400">Headquarters</span>
                 <span className="text-white">
                   {profile?.mapLocation || "N/A"}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex items-start justify-between gap-3 [&>span:first-child]:shrink-0 [&>:last-child]:min-w-0 [&>:last-child]:text-right [&>:last-child]:[overflow-wrap:anywhere]">
                 <span className="text-gray-400">Founded</span>
                 <span className="text-white">
                   {profile?.foundedYear || "N/A"}
@@ -255,16 +322,16 @@ export const EmployerProfile = () => {
           </div>
 
           {/* Right Column - About, Gallery, Jobs */}
-          <div className="lg:col-span-2 space-y-6">
+          <div className="min-w-0 lg:col-span-2 space-y-6">
             {/* About Company */}
             <div>
               <h3 className="text-xl font-semibold text-white mb-4">
                 About Company
               </h3>
-              {profile?.aboutCompany ? (
+              {aboutCompanyHtml ? (
                 <div
-                  className="text-gray-400 leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: profile.aboutCompany }}
+                  className="text-gray-400 leading-relaxed [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6"
+                  dangerouslySetInnerHTML={{ __html: aboutCompanyHtml }}
                 />
               ) : (
                 <p className="text-gray-400 leading-relaxed">
@@ -274,21 +341,33 @@ export const EmployerProfile = () => {
               )}
             </div>
 
-            {/* Video Gallery */}
+            {/* Gallery */}
             <div>
               <h3 className="text-xl font-semibold text-white mb-4">
-                Video Gallery
+                Gallery
               </h3>
               <div
                 className="bg-[#0E0E10] rounded-lg overflow-hidden mb-4"
                 style={{ height: "320px" }}
               >
                 {hasGallery ? (
-                  // Show gallery items
-                  galleryItems[currentGalleryIndex].type === "video" ? (
+                  // Show the current slide
+                  galleryItems[currentGalleryIndex].type === "youtube" ? (
+                    <iframe
+                      key={galleryItems[currentGalleryIndex].url}
+                      width="100%"
+                      height="100%"
+                      src={`https://www.youtube.com/embed/${galleryItems[currentGalleryIndex].id}?mute=1`}
+                      title="Company Introduction Video"
+                      frameBorder="0"
+                      allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                      className="w-full h-full"
+                    ></iframe>
+                  ) : galleryItems[currentGalleryIndex].type === "video" ? (
                     <video
                       key={galleryItems[currentGalleryIndex].url}
-                      src={`${API_BASE_URL}${galleryItems[currentGalleryIndex].url}`}
+                      src={profileImageUrl(galleryItems[currentGalleryIndex].url)}
                       className="w-full h-full object-cover"
                       controls
                       autoPlay
@@ -298,23 +377,11 @@ export const EmployerProfile = () => {
                   ) : (
                     <img
                       key={galleryItems[currentGalleryIndex].url}
-                      src={`${API_BASE_URL}${galleryItems[currentGalleryIndex].url}`}
+                      src={profileImageUrl(galleryItems[currentGalleryIndex].url)}
                       alt={`Gallery ${currentGalleryIndex + 1}`}
                       className="w-full h-full object-cover"
                     />
                   )
-                ) : youtubeVideoId ? (
-                  // Fallback to YouTube intro video
-                  <iframe
-                    width="100%"
-                    height="100%"
-                    src={`https://www.youtube.com/embed/${youtubeVideoId}?autoplay=1&mute=1`}
-                    title="Company Introduction Video"
-                    frameBorder="0"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                    className="w-full h-full"
-                  ></iframe>
                 ) : (
                   // No gallery or video
                   <div className="w-full h-full flex items-center justify-center">
@@ -347,16 +414,23 @@ export const EmployerProfile = () => {
                             : "opacity-60 hover:opacity-100"
                         }`}
                       >
-                        {item.type === "video" ? (
+                        {item.type === "youtube" ? (
+                          <div className="w-full h-full flex flex-col items-center justify-center bg-[#0E0E10] text-white">
+                            <span className="text-xl">▶</span>
+                            <span className="text-xs text-gray-400 mt-1">
+                              Intro video
+                            </span>
+                          </div>
+                        ) : item.type === "video" ? (
                           <video
-                            src={`${API_BASE_URL}${item.url}`}
+                            src={profileImageUrl(item.url)}
                             className="w-full h-full object-cover"
                             muted
                           />
 
                         ) : (
                           <img
-                            src={`${API_BASE_URL}${item.url}`}
+                            src={profileImageUrl(item.url)}
                             alt={`Thumbnail ${index + 1}`}
                             className="w-full h-full object-cover"
                           />
@@ -384,18 +458,34 @@ export const EmployerProfile = () => {
               </div>
             </div>
 
-            {/* Available Jobs */}
+            {/* Jobs Recently Posted */}
             <div>
-              <h3 className="text-xl font-semibold text-white mb-4">
-                Available Jobs
-              </h3>
-              {availableJobs.length === 0 ? (
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-xl font-semibold text-white">
+                  Jobs Recently Posted
+                </h3>
+                {allJobs.length > RECENT_JOBS && (
+                  <button
+                    type="button"
+                    onClick={() => navigate("/dashboard/my-job")}
+                    className="text-sm text-blue-500 hover:text-blue-400 hover:underline"
+                  >
+                    View all ({allJobs.length})
+                  </button>
+                )}
+              </div>
+              {!jobsLoaded ? (
+                <div className="flex items-center gap-2 text-gray-400">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Loading jobs...</span>
+                </div>
+              ) : recentJobs.length === 0 ? (
                 <p className="text-gray-400">No jobs posted yet.</p>
               ) : (
                 <div className="space-y-4">
-                  {availableJobs.map((job) => (
+                  {recentJobs.map((job) => (
                     <div
-                      key={job.id}
+                      key={job._id || job.id}
                       className="bg-[#0E0E10] rounded-lg p-6 border border-white/5 hover:border-blue-600/50 transition-colors"
                     >
                       <div className="flex items-start justify-between gap-4">
@@ -403,7 +493,7 @@ export const EmployerProfile = () => {
                           <div className="w-16 h-16 rounded bg-gray-600 flex-shrink-0 overflow-hidden">
                             {profile?.logo ? (
                               <img
-                                src={`${API_BASE_URL}${profile.logo}`}
+                                src={profileImageUrl(profile.logo)}
                                 alt="Company"
                                 className="w-full h-full object-cover"
                               />
@@ -433,7 +523,11 @@ export const EmployerProfile = () => {
                                 </span>
                               </div>
                               <span>•</span>
-                              <span>{job.created}</span>
+                              <span>
+                                {job.createdAt
+                                  ? new Date(job.createdAt).toLocaleDateString()
+                                  : ""}
+                              </span>
                             </div>
                             <div className="flex flex-wrap gap-2 mb-3">
                               {job.jobCategory && (
@@ -457,9 +551,52 @@ export const EmployerProfile = () => {
                             </div>
                           </div>
                         </div>
-                        <button className="p-2 hover:bg-white/5 rounded-lg transition-colors flex-shrink-0">
-                          <Heart className="w-6 h-6 text-gray-400 hover:text-red-500" />
-                        </button>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                          {confirmDeleteId === job._id ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  deleteJob(job._id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="px-3 py-2 bg-red-600 hover:bg-red-700 rounded text-white text-sm transition-colors"
+                              >
+                                Confirm delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-3 py-2 border border-white/10 hover:bg-white/5 rounded text-gray-300 text-sm transition-colors"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigate(`/dashboard/submit-job?edit=${job._id}`)
+                                }
+                                className="p-2 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors"
+                                title="Edit Job"
+                                aria-label={`Edit ${job.jobTitle}`}
+                              >
+                                <Edit className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(job._id)}
+                                className="p-2 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors"
+                                title="Delete Job"
+                                aria-label={`Delete ${job.jobTitle}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center justify-between mt-4 pt-4 border-t border-white/5">
                         <div className="flex items-center gap-2 text-gray-400 text-sm">
@@ -478,7 +615,7 @@ export const EmployerProfile = () => {
                         </div>
                         <span className="text-gray-400 text-sm">
                           {job.deadlineDate
-                            ? `Expires: ${job.deadlineDate}`
+                            ? `Expires: ${formatJobDeadline(job.deadlineDate)}`
                             : "No deadline set"}
                         </span>
                       </div>

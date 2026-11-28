@@ -1,8 +1,11 @@
 import { useState } from "react";
+import axios from "axios";
 import { ChevronDown, AlertCircle } from "lucide-react";
 import { motion } from "framer-motion";
 import { CTA } from "../home/CTA";
 import { useToast } from "../hooks/useToast";
+import { API_BASE_URL } from "../utils/api";
+import { friendlyError } from "../utils/userMessage";
 
 const fadeUp = {
   initial: { opacity: 0, y: 24 },
@@ -67,32 +70,27 @@ const Contact = () => {
     if (validateForm()) {
       setIsLoading(true);
       try {
-        const response = await fetch("", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(formData),
+        await axios.post(`${API_BASE_URL}/api/contact`, formData);
+        toast({
+          title: "Message sent successfully!",
+          description: "We'll get back to you within 24-48 hours.",
+          variant: "success",
         });
-        if (response.ok) {
-          toast({
-            title: "Message sent successfully!",
-            description: "We'll get back to you within 24-48 hours.",
-            variant: "success",
-          });
-          setFormData({
-            fullName: "",
-            email: "",
-            contactingAs: "",
-            subject: "",
-            message: "",
-          });
-          setTouched({});
-        } else {
-          throw new Error("Failed to send message");
-        }
+        setFormData({
+          fullName: "",
+          email: "",
+          contactingAs: "",
+          subject: "",
+          message: "",
+        });
+        setTouched({});
       } catch (error) {
         toast({
           title: "Failed to send message",
-          description: "Please try again or contact us directly.",
+          description: friendlyError(
+            error,
+            "Please try again or contact us directly.",
+          ),
           variant: "error",
         });
       } finally {
@@ -132,11 +130,11 @@ const Contact = () => {
       </section>
 
       {/* Contact Form */}
-      <section className="bg-black p-8">
-        <div className="max-w-2xl mx-auto px-6">
+      <section className="bg-black p-4 sm:p-8">
+        <div className="max-w-2xl mx-auto sm:px-6">
           <motion.form
             onSubmit={handleSubmit}
-            className="bg-white rounded-3xl p-8 sm:p-12 shadow-2xl"
+            className="bg-white rounded-3xl p-5 sm:p-12 shadow-2xl"
             variants={staggerContainer}
             initial="initial"
             whileInView="animate"
@@ -328,7 +326,7 @@ const Contact = () => {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full bg-blue-500 hover:bg-blue-600 disabled:bg-blue-300 disabled:cursor-not-allowed text-white py-4 rounded-xl transition-colors duration-200 font-medium text-base"
+                className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 disabled:cursor-not-allowed text-white py-4 rounded-xl transition-colors duration-200 font-medium text-base"
               >
                 {isLoading ? (
                   <span className="flex items-center justify-center gap-2">

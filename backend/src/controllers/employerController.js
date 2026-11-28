@@ -1,4 +1,9 @@
+import { publicAnalyticsPolicy } from "../utils/portfolioAnalytics.js";
+import { talentFields, talentLocation } from "../utils/talentLocation.js";
+import { authIdentity } from "../utils/authSession.js";
+import { verificationBadgeDTO } from "../services/verificationBadge.js";
 import Employer from "../models/Employer.js";
+import { employerGallerySelection } from "../utils/employerGallery.js";
 import Talent from "../models/Talent.js";
 import generateToken from "../utils/generateToken.js";
 import multer from "multer";
@@ -20,8 +25,6 @@ export const upload = multer({
     cb(null, true);
   },
 });
-
-
 
 export const registerEmployer = async (req, res, next) => {
   try {
@@ -60,7 +63,6 @@ export const registerEmployer = async (req, res, next) => {
   }
 };
 
-
 export const verifyEmployerEmail = async (req, res, next) => {
   try {
     const { email, verificationCode } = req.body;
@@ -79,7 +81,8 @@ export const verifyEmployerEmail = async (req, res, next) => {
     res.json({
       success: true,
       message: "Email verified successfully.",
-      token: generateToken(employer._id),
+      token: generateToken(employer._id, "employer"),
+      user: authIdentity(employer, "employer"),
     });
   } catch (error) {
     next(error);
@@ -107,18 +110,56 @@ export const selectEmployerPlan = async (req, res, next) => {
   }
 };
 
-
-export const updateEmployerProfile = async (req, res, next) => {
+export const updateEmployerProfile = async (req, res) => {
   try {
     const id = req.user._id;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
 
-    let updates = { ...req.body };
+    const accountDetails = body.updateContext === "account-details";
+    const accountFields = body.accountType === "institutional"
+      ? ["accountType", "companyName", "aboutCompany", "companyWebsite", "companyIndustry", "location"]
+      : ["accountType", "displayName", "aboutYou"];
+    if (body.updateContext !== undefined && !["account-details", "profile-settings"].includes(body.updateContext)) {
+      return res.status(400).json({ success: false, message: "Invalid profile update context." });
+    }
+    // Explicit onboarding contract; it cannot carry Settings fields, raw geometry,
+    // coordinate fragments, files, or server-managed account fields.
+    if (accountDetails && (
+      !["institutional", "individual"].includes(body.accountType) ||
+      Object.keys(body).some((key) => key !== "updateContext" && !accountFields.includes(key)) ||
+      Object.values(req.files || {}).some((files) => files.length)
+    )) {
+      return res.status(400).json({ success: false, message: "Invalid account details update." });
+    }
 
-    delete updates.password;
-    delete updates.email;      
-    delete updates.isVerified; 
-    delete updates.selectedPlan;
+    // Blank/omitted pairs preserve existing geometry. There is no location-clear contract.
+    const coordinatesBlank = [body.lat, body.lng].every((value) =>
+      value == null || (typeof value === "string" && !value.trim()));
+    const errors = {};
+    for (const [field, label, max] of accountDetails || coordinatesBlank ? [] : [["lat", "Latitude", 90], ["lng", "Longitude", 180]]) {
+      const value = body[field];
+      const input = typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+      if (!input) errors[field] = `${label} is required.`;
+      else if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(input) || !Number.isFinite(Number(input)))
+        errors[field] = `${label} must be a number.`;
+      else if (Number(input) < -max || Number(input) > max)
+        errors[field] = `${label} must be between ${-max} and ${max}.`;
+    }
+    if (Object.keys(errors).length) {
+      return res.status(400).json({ success: false, message: "Check your location coordinates.", errors });
+    }
 
+    // Never trust client account metadata, update operators, or raw GeoJSON.
+    const editableFields = [
+      "companyName", "companyEmail", "phone", "companyWebsite", "companyIndustry",
+      "foundedYear", "companySize", "showProfile", "profileURL", "aboutCompany",
+      "introVideo", "address", "location", "mapLocation", "categories", "socialNetworks",
+      "displayName", "aboutYou",
+    ];
+    const updates = Object.fromEntries((accountDetails ? accountFields : editableFields)
+      .filter((key) => Object.hasOwn(body, key))
+      .map((key) => [key, body[key]]));
+    if (!accountDetails && !coordinatesBlank) updates.geoLocation = { type: "Point", coordinates: [Number(body.lng), Number(body.lat)] };
 
     const parseArrayField = (field) => {
       if (Array.isArray(field)) {
@@ -140,7 +181,7 @@ export const updateEmployerProfile = async (req, res, next) => {
           if (typeof parsed === "string") {
             return parseArrayField(parsed);
           }
-        } catch {}
+        } catch { /* Plain text categories are also supported. */ }
 
         if (value.includes(",")) {
           return value
@@ -167,21 +208,20 @@ export const updateEmployerProfile = async (req, res, next) => {
       }
     });
 
-    if (updates.socialNetworks) {
-      updates.socialNetworks = JSON.parse(updates.socialNetworks);
+    if (updates.socialNetworks !== undefined) {
+      try {
+        if (typeof updates.socialNetworks === "string") updates.socialNetworks = JSON.parse(updates.socialNetworks);
+        if (!updates.socialNetworks || typeof updates.socialNetworks !== "object" || Array.isArray(updates.socialNetworks)) throw new Error();
+      } catch {
+        return res.status(400).json({ success: false, message: "Invalid social networks." });
+      }
     }
 
-
-    if (updates.lat && updates.lng) {
-      updates.geoLocation = {
-        type: "Point",
-        coordinates: [parseFloat(updates.lng), parseFloat(updates.lat)],
-      };
-    }
-
-    delete updates.lat;
-    delete updates.lng;
-    delete updates.savedCandidates;
+    const existingEmployer = await Employer.findById(id);
+    if (!existingEmployer) return res.status(404).json({ success: false, message: "Employer not found" });
+    const gallery = employerGallerySelection(body, existingEmployer.gallery);
+    if (gallery.error) return res.status(400).json({ success: false, message: gallery.error });
+    if (gallery.explicit || req.files?.gallery) updates.gallery = gallery.items;
 
     if (req.files?.logo) {
       const logoFile = req.files.logo[0];
@@ -211,7 +251,7 @@ export const updateEmployerProfile = async (req, res, next) => {
     }
 
     if (req.files?.gallery) {
-      updates.gallery = [];
+      // Retained saved items precede new uploads; omission preserves existing media.
 
       for (const file of req.files.gallery) {
         const isVideo = file.mimetype.startsWith("video/");
@@ -244,16 +284,6 @@ export const updateEmployerProfile = async (req, res, next) => {
       }
     }
 
-    const existingEmployer = await Employer.findById(id);
-
-    if (!existingEmployer) {
-      return res.status(404).json({
-        success:false,
-        message:"Employer not found"
-      });
-    }
-
-
     if (
       (updates.companyName || existingEmployer.companyName) &&
       (updates.aboutCompany || existingEmployer.aboutCompany) &&
@@ -276,45 +306,53 @@ export const updateEmployerProfile = async (req, res, next) => {
       }
     ).select("-password -verificationCode");
 
-
-
     if (!employer)
       return res.status(404).json({ message: "Employer not found" });
 
     res.json({
       success: true,
       message: "Profile updated successfully",
-      employer,
     });
   } catch (error) {
-    next(error);
+    // Never return database diagnostics or account documents to the client.
+    const invalid = ["ValidationError", "CastError"].includes(error.name);
+    res.status(invalid ? 400 : 500).json({
+      success: false,
+      message: invalid ? "Invalid profile fields. Please check your entries." : "Unable to update profile. Please try again later.",
+    });
   }
 };
 
-
-export const getEmployerProfile = async (req, res, next) => {
+export const getEmployerProfile = async (req, res) => {
   try {
     const id = req.user._id;
 
-    const employer = await Employer.findById(id)
-      .select("-password -verificationCode");
+    const profileFields = [
+      "companyName", "companyEmail", "phone", "companyWebsite", "companyIndustry",
+      "foundedYear", "companySize", "showProfile", "categories", "profileURL",
+      "aboutCompany", "introVideo", "address", "location", "mapLocation",
+      "accountType", "displayName", "aboutYou", "socialNetworks", "logo", "gallery", "geoLocation",
+    ];
+    const employer = await Employer.findById(id).select(profileFields.join(" ") + " verificationBadgeOverride");
 
     if (!employer)
       return res.status(404).json({ message: "Employer not found" });
 
     const profile = {
-      ...employer._doc,
+      ...Object.fromEntries(profileFields.map((key) => [key, employer[key]])),
+      ...verificationBadgeDTO(employer),
 
       logo: employer.logo?.url || "",
 
       gallery:
         employer.gallery?.map(item => ({
+          _id: item._id,
           url: item.url,
           type: item.type
         })) || [],
 
-      lat: employer.geoLocation?.coordinates?.[1] || "",
-      lng: employer.geoLocation?.coordinates?.[0] || "",
+      lat: employer.geoLocation?.coordinates?.[1] ?? "",
+      lng: employer.geoLocation?.coordinates?.[0] ?? "",
 
       socialNetworks: employer.socialNetworks || {
         facebook: "",
@@ -331,68 +369,53 @@ export const getEmployerProfile = async (req, res, next) => {
       profile,
     });
 
-  } catch (error) {
-    next(error);
+  } catch {
+    res.status(500).json({ success: false, message: "Unable to load profile. Please try again later." });
   }
 };
 
-export const addSavedCandidate = async (req, res, next) => {
+export const addSavedCandidate = async (req, res) => {
   try {
-    const employerId = req.user._id;
     const candidateId = req.params.id;
-
-    const employer = await Employer.findById(employerId);
-
-    if (!employer) return res.status(404).json({ message: "Employer not found" });
-
-    if (employer.savedCandidates.includes(candidateId)) {
-      return res.status(400).json({ message: "Candidate already saved" });
-    }
-
-    employer.savedCandidates.push(candidateId);
-    await employer.save();
-
-    res.status(200).json({ success: true, message: "Candidate saved successfully" });
-  } catch (error) {
-    next(error);
+    if (!/^[a-f\d]{24}$/i.test(candidateId)) return res.status(400).json({ message: "Invalid Talent ID." });
+    if (!await Talent.exists({ _id: candidateId })) return res.status(404).json({ message: "Talent not found." });
+    // Atomic and idempotent, including concurrent application/search saves.
+    const result = await Employer.updateOne({ _id: req.user._id }, { $addToSet: { savedCandidates: candidateId } });
+    if (!result.matchedCount) return res.status(404).json({ message: "Employer not found" });
+    res.json({ success: true, message: "Candidate saved successfully" });
+  } catch {
+    res.status(500).json({ message: "Unable to save candidate. Please try again." });
   }
 };
 
-export const getSavedCandidates = async (req, res, next) => {
+export const getSavedCandidates = async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
-    const employerId = req.user._id;
-
-    const employer = await Employer.findById(employerId).populate({
+    const employer = await Employer.findById(req.user._id).populate({
       path: "savedCandidates",
-      select: "firstName lastName location jobTitle avatar resume"
+      select: "firstName lastName fullName city country jobTitle avatar offeredSalary salaryType"
     });
-
-    res.status(200).json({ savedCandidates: employer.savedCandidates });
-  } catch (error) {
-    next(error);
+    if (!employer) return res.status(404).json({ message: "Employer not found" });
+    // Saving a candidate is not application-owned CV authorization. The current
+    // Saved Candidates UI uses only profile/messaging fields, never CV assets.
+    const savedCandidates = employer.savedCandidates.filter(Boolean).map(talent => ({
+      ...talentFields(talent, "_id firstName lastName fullName jobTitle avatar offeredSalary salaryType"),
+      location: talentLocation(talent),
+    }));
+    res.json({ savedCandidates, analyticsPolicy: publicAnalyticsPolicy() });
+  } catch {
+    res.status(500).json({ message: "Unable to load saved candidates. Please try again." });
   }
 };
 
-export const removeSavedCandidate = async (req, res, next) => {
+export const removeSavedCandidate = async (req, res) => {
   try {
-    const employerId = req.user._id;
     const candidateId = req.params.id;
-
-    const employer = await Employer.findById(employerId);
-
-    if (!employer) {
-      return res.status(404).json({ success: false, message: "Employer not found" });
-    }
-
-    employer.savedCandidates = employer.savedCandidates.filter(
-      (candidate) => candidate._id.toString() !== candidateId
-    );
-
-    await employer.save();
-
-    res.status(200).json({ success: true, message: "Candidate removed successfully" });
-  } catch (error) {
-    next(error);
+    if (!/^[a-f\d]{24}$/i.test(candidateId)) return res.status(400).json({ message: "Invalid Talent ID." });
+    const result = await Employer.updateOne({ _id: req.user._id }, { $pull: { savedCandidates: candidateId } });
+    if (!result.matchedCount) return res.status(404).json({ message: "Employer not found" });
+    res.json({ success: true, message: "Candidate removed successfully" });
+  } catch {
+    res.status(500).json({ message: "Unable to remove candidate. Please try again." });
   }
 };
-

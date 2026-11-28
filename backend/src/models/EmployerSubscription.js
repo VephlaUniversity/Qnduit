@@ -12,10 +12,12 @@ const employerSubscriptionSchema = new mongoose.Schema(
 
     provider: {
       type: String,
-      enum: ["flutterwave"],
+      enum: ["flutterwave", "no_charge"],
       default: "flutterwave",
       required: true,
     },
+
+    grantAttemptId: String,
 
     plan: {
       type: String,
@@ -55,6 +57,11 @@ const employerSubscriptionSchema = new mongoose.Schema(
     endedAt: {
       type: Date,
     },
+
+    // Funded plan above stays immutable during access-only downgrades.
+    accessPlan: { type: String, enum: ["bronze", "silver"] },
+    accessPlanHistory: String,
+    accessPlanGeneration: Number,
 
     lastTransactionId: {
       type: String,

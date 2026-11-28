@@ -1,8 +1,14 @@
-import React, { useState } from "react";
-import { User, Eye, EyeOff, AlertCircle, CheckCircle } from "lucide-react";
+import { apiFetch } from "../utils/apiFetch";
+import React, { useState, useEffect } from "react";
+import { User, Eye, EyeOff, AlertCircle } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
+import { API_BASE_URL } from "../utils/api";
+import { useNavigate } from "react-router-dom";
+import { useAuth } from "../hooks/useAuth";
 
 export const ForgotPassword = () => {
+  const navigate = useNavigate();
+  const { signOut } = useAuth();
   const [currentStep, setCurrentStep] = useState(1);
   const [formData, setFormData] = useState({
     email: "",
@@ -13,6 +19,17 @@ export const ForgotPassword = () => {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
+  const [resetToken, setResetToken] = useState("");
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token");
+
+    if (token) {
+      setResetToken(token);
+      setCurrentStep(2);
+    }
+  }, []);
 
   // Validation functions
   const validateEmail = (email) => {
@@ -84,14 +101,31 @@ export const ForgotPassword = () => {
     if (!validateStep1()) return;
 
     setLoading(true);
+    setErrors({});
+
     try {
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      console.log("Sending reset instructions to:", formData.email);
-      setCurrentStep(2);
-    } catch (err) {
-      console.error(err);
-      setErrors({ submit: "Failed to send instructions. Please try again." });
+      const response = await apiFetch(
+        `${API_BASE_URL}/api/auth/forgot-password`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: formData.email.trim() }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to process request.");
+      }
+
+      setErrors({
+        notice: data.message,
+      });
+    } catch (error) {
+      setErrors({
+        submit: error.message || "Unable to send reset instructions.",
+      });
     } finally {
       setLoading(false);
     }
@@ -100,15 +134,51 @@ export const ForgotPassword = () => {
   const handleResetPassword = async () => {
     if (!validateStep2()) return;
 
+    if (!resetToken) {
+      setErrors({
+        submit: "Reset token is missing. Please use the email link.",
+      });
+      return;
+    }
+
     setLoading(true);
+    setErrors({});
+
     try {
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      console.log("Resetting password");
-      setCurrentStep(3);
-    } catch (err) {
-      console.error(err);
-      setErrors({ submit: "Failed to reset password. Please try again." });
+      const response = await apiFetch(
+        `${API_BASE_URL}/api/auth/reset-password/${encodeURIComponent(resetToken)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            newPassword: formData.password,
+            confirmPassword: formData.confirmPassword,
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success !== true) {
+        throw new Error(data.message || "Password reset failed.");
+      }
+
+      await signOut();
+      setFormData({
+        email: "",
+        password: "",
+        confirmPassword: "",
+      });
+
+      setResetToken("");
+      navigate("/signin", {
+        replace: true,
+        state: { message: "Password updated. Please sign in." },
+      });
+    } catch (error) {
+      setErrors({
+        submit: error.message || "Password reset failed.",
+      });
     } finally {
       setLoading(false);
     }
@@ -193,6 +263,12 @@ export const ForgotPassword = () => {
                     <p className="text-red-400 text-xs mt-2 flex items-center gap-1.5">
                       <AlertCircle className="w-3 h-3" />
                       {errors.email}
+                    </p>
+                  )}
+                  {errors.notice && (
+                    <p role="status" className="text-red-400 text-xs mt-2 flex items-center gap-1.5">
+                      <AlertCircle className="w-3 h-3" />
+                      {errors.notice}
                     </p>
                   )}
                 </motion.div>
@@ -397,62 +473,6 @@ export const ForgotPassword = () => {
             </motion.div>
           )}
 
-          {/* Step 3 */}
-          {currentStep === 3 && (
-            <motion.div
-              key="step-3"
-              className="w-full max-w-md text-center"
-              initial={{ opacity: 0, y: 24 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -24 }}
-              transition={{ duration: 0.4, ease: "easeOut" }}
-            >
-              <motion.div
-                className="flex justify-center mb-6"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ duration: 0.5, ease: "easeOut", delay: 0.1 }}
-              >
-                <div className="w-16 h-16 rounded-full bg-green-500/20 border border-green-500/50 flex items-center justify-center">
-                  <CheckCircle className="w-8 h-8 text-green-500" />
-                </div>
-              </motion.div>
-
-              <motion.h1
-                className="text-4xl font-normal text-white text-center mb-4"
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.4, ease: "easeOut", delay: 0.15 }}
-              >
-                Password Reset
-              </motion.h1>
-
-              <motion.p
-                className="text-gray-400 text-center mb-10"
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.4, ease: "easeOut", delay: 0.2 }}
-              >
-                Your password has been successfully reset.
-                <br />
-                You can now sign in with your new password
-              </motion.p>
-
-              <motion.button
-                onClick={() => {
-                  setCurrentStep(1);
-                  setFormData({ email: "", password: "", confirmPassword: "" });
-                  setErrors({});
-                }}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium transition-colors"
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.4, ease: "easeOut", delay: 0.25 }}
-              >
-                Sign In now
-              </motion.button>
-            </motion.div>
-          )}
         </AnimatePresence>
       </div>
     </div>

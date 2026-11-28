@@ -31,6 +31,15 @@ export const TextEditor = ({ value, onChange, placeholder }) => {
     }
   }, []);
 
+  // Show content that arrives after the editor has mounted (e.g. a saved
+  // profile loaded from the server). Never touch it while the user is typing.
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || document.activeElement === editor) return;
+    const next = value || "";
+    if (editor.innerHTML !== next) editor.innerHTML = next;
+  }, [value]);
+
   const applyFormat = (command, val = null) => {
     editorRef.current?.focus();
     document.execCommand(command, false, val);
@@ -75,7 +84,7 @@ export const TextEditor = ({ value, onChange, placeholder }) => {
   const handleLinkInsert = () => {
     const selection = window.getSelection();
     const selectedText = selection?.toString();
-    
+
     if (!selectedText) {
       alert("Please select some text first to create a link");
       return;
@@ -240,7 +249,7 @@ export const TextEditor = ({ value, onChange, placeholder }) => {
         ref={editorRef}
         contentEditable
         onInput={handleInput}
-        className="w-full min-h-[120px] p-4 text-white focus:outline-none"
+        className="w-full min-h-[120px] p-4 text-white [overflow-wrap:anywhere] focus:outline-none [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6"
         style={{ 
           textAlign,
           direction: "ltr", // Fix text direction
@@ -255,7 +264,7 @@ export const TextEditor = ({ value, onChange, placeholder }) => {
           content: attr(data-placeholder);
           color: #6B7280;
           pointer-events: none;
-          position: absolute;
+          display: block;
         }
         
         [contenteditable] {

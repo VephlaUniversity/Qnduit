@@ -1,5 +1,7 @@
+import { talentLocation } from "../../../backend/src/utils/talentLocation.js";
 import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import useIsMobile from "../utils/useIsMobile";
+import { Link } from "react-router-dom";
 import * as Slider from "@radix-ui/react-slider";
 import {
   Search,
@@ -15,6 +17,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { CTA } from "../home/CTA";
+// eslint-disable-next-line no-unused-vars -- motion is used by JSX elements below.
 import { AnimatePresence, motion } from "framer-motion";
 
 //  Import shared data
@@ -28,7 +31,7 @@ const useCandidates = () => {
   useEffect(() => {
     setLoading(true);
     // MOCK
-    Promise.resolve(candidatesData)
+    Promise.resolve(candidatesData.map(candidate => ({ ...candidate, location: talentLocation(candidate) })))
       .then((d) => {
         setData(d);
         setLoading(false);
@@ -43,10 +46,12 @@ const useCandidates = () => {
 };
 
 export const ResultsPage = ({ searchParams, onViewProfile }) => {
-  const navigate = useNavigate();
   const { data: allCandidates, loading, error } = useCandidates();
 
-  const [viewMode, setViewMode] = useState("grid");
+  const [chosenView, setViewMode] = useState("grid");
+  const isMobile = useIsMobile();
+  // phones always use the list layout
+  const viewMode = isMobile ? "list" : chosenView;
   const [ageRange, setAgeRange] = useState([18, 65]);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(6);
@@ -140,67 +145,143 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
     setSidebarOpen(false);
   };
 
-  const CandidateCard = ({ candidate }) => (
-    <div className="bg-[#191D23] rounded-2xl p-6">
-      <div className="flex items-start justify-between mb-4">
-        <div className="flex gap-4">
-          <div className="w-16 h-16 bg-gray-600 rounded-full flex-shrink-0 flex items-center justify-center text-white font-bold text-lg">
+  const CandidateCard = ({ candidate }) =>
+    viewMode === "list" ? (
+      // List view: one compact row per candidate (stacked on phones).
+      <div className="bg-[#191D23] rounded-xl px-4 py-3 md:px-5 flex flex-col gap-3 md:flex-row md:items-center md:gap-5">
+        <div className="flex items-center gap-3 min-w-0 md:w-64 md:shrink-0">
+          <div className="w-12 h-12 bg-gray-600 rounded-full flex-shrink-0 flex items-center justify-center text-white font-bold">
             {candidate.name.charAt(0)}
           </div>
-          <div>
-            <h3 className="text-blue-400 text-sm">{candidate.title}</h3>
-            <h2 className="text-white font-semibold text-lg flex items-center gap-2">
+          <div className="min-w-0">
+            <h2 className="text-white font-semibold truncate">
               {candidate.name}
               {candidate.verified && (
-                <span className="text-blue-400 text-xs">⚡</span>
+                <span className="text-blue-400 text-xs ml-2">⚡</span>
               )}
             </h2>
-            <div className="flex flex-wrap items-center gap-2 mt-1">
+            <h3 className="text-blue-400 text-sm truncate">
+              {candidate.title}
+            </h3>
+          </div>
+          <button
+            className="md:hidden ml-auto p-2 hover:bg-gray-700 rounded-full"
+            aria-label="Save candidate"
+          >
+            <Heart className="w-5 h-5 text-gray-400" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0 md:flex-1">
+          <span
+            className={`text-xs px-2 py-1 rounded ${
+              candidate.availability === "Available now"
+                ? "bg-green-500/20 text-green-400"
+                : "bg-yellow-500/20 text-yellow-400"
+            }`}
+          >
+            {candidate.availability}
+          </span>
+          <span className="text-gray-400 text-sm flex items-center gap-1">
+            <MapPin className="w-3 h-3" />
+            {candidate.location}
+          </span>
+          <div className="hidden lg:flex flex-wrap gap-2">
+            {candidate.skills.slice(0, 3).map((skill, i) => (
               <span
-                className={`text-xs px-2 py-1 rounded ${
-                  candidate.availability === "Available now"
-                    ? "bg-green-500/20 text-green-400"
-                    : "bg-yellow-500/20 text-yellow-400"
-                }`}
+                key={i}
+                className="bg-[#F1F1F1] text-black px-3 py-1 rounded-full text-xs"
               >
-                {candidate.availability}
+                {skill}
               </span>
-              <span className="text-gray-400 text-sm flex items-center gap-1">
-                <MapPin className="w-3 h-3" />
-                {candidate.location}
+            ))}
+            {candidate.skills.length > 3 && (
+              <span className="text-gray-400 text-xs self-center">
+                +{candidate.skills.length - 3}
               </span>
-            </div>
+            )}
           </div>
         </div>
-        <button className="p-2 hover:bg-gray-700 rounded-full">
-          <Heart className="w-5 h-5 text-gray-400" />
+
+        <div className="flex items-center justify-between gap-3 md:justify-end md:shrink-0">
+          <span className="text-gray-300 whitespace-nowrap text-sm">
+            {candidate.salary}
+          </span>
+          <button
+            onClick={() => onViewProfile(candidate)}
+            className="bg-transparent border border-blue-600 hover:bg-blue-600 text-white px-5 py-2 rounded-sm text-sm transition-colors whitespace-nowrap cursor-pointer"
+          >
+            View Profile
+          </button>
+          <button
+            className="hidden md:block p-2 hover:bg-gray-700 rounded-full"
+            aria-label="Save candidate"
+          >
+            <Heart className="w-5 h-5 text-gray-400" />
+          </button>
+        </div>
+      </div>
+    ) : (
+      <div className="bg-[#191D23] rounded-2xl p-6">
+        <div className="flex items-start justify-between mb-4">
+          <div className="flex gap-4">
+            <div className="w-16 h-16 bg-gray-600 rounded-full flex-shrink-0 flex items-center justify-center text-white font-bold text-lg">
+              {candidate.name.charAt(0)}
+            </div>
+            <div>
+              <h3 className="text-blue-400 text-sm">{candidate.title}</h3>
+              <h2 className="text-white font-semibold text-lg flex items-center gap-2">
+                {candidate.name}
+                {candidate.verified && (
+                  <span className="text-blue-400 text-xs">⚡</span>
+                )}
+              </h2>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <span
+                  className={`text-xs px-2 py-1 rounded ${
+                    candidate.availability === "Available now"
+                      ? "bg-green-500/20 text-green-400"
+                      : "bg-yellow-500/20 text-yellow-400"
+                  }`}
+                >
+                  {candidate.availability}
+                </span>
+                <span className="text-gray-400 text-sm flex items-center gap-1">
+                  <MapPin className="w-3 h-3" />
+                  {candidate.location}
+                </span>
+              </div>
+            </div>
+          </div>
+          <button className="p-2 hover:bg-gray-700 rounded-full">
+            <Heart className="w-5 h-5 text-gray-400" />
+          </button>
+        </div>
+
+        <div className="flex gap-2 mb-1 justify-between">
+          <div className="flex flex-wrap gap-2 mb-4">
+            {candidate.skills.map((skill, i) => (
+              <span
+                key={i}
+                className="bg-[#F1F1F1] text-black px-3 py-2 rounded-full text-sm"
+              >
+                {skill}
+              </span>
+            ))}
+          </div>
+          <span className="text-gray-400 flex items-center gap-1 whitespace-nowrap text-sm">
+            {candidate.salary}
+          </span>
+        </div>
+        <hr className="border-gray-700 mb-3" />
+        <button
+          onClick={() => onViewProfile(candidate)}
+          className="bg-transparent border border-blue-600 hover:bg-blue-600 text-white px-6 py-3 rounded-sm text-sm transition-colors w-full text-center cursor-pointer"
+        >
+          View Profile
         </button>
       </div>
-
-      <div className="flex gap-2 mb-1 justify-between">
-        <div className="flex flex-wrap gap-2 mb-4">
-          {candidate.skills.map((skill, i) => (
-            <span
-              key={i}
-              className="bg-[#F1F1F1] text-black px-3 py-2 rounded-full text-sm"
-            >
-              {skill}
-            </span>
-          ))}
-        </div>
-        <span className="text-gray-400 flex items-center gap-1 whitespace-nowrap text-sm">
-          {candidate.salary}
-        </span>
-      </div>
-      <hr className="border-gray-700 mb-3" />
-      <button
-        onClick={() => onViewProfile(candidate)}
-        className="bg-transparent border border-[#3b82f6] hover:bg-[#3B82F6] text-white px-6 py-3 rounded-sm text-sm transition-colors w-full text-center cursor-pointer"
-      >
-        View Profile
-      </button>
-    </div>
-  );
+    );
 
   // ── Loading state ─────────────────────────────────────────────────────────
   if (loading) {
@@ -224,7 +305,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
           </p>
           <button
             onClick={() => window.location.reload()}
-            className="bg-blue-500 hover:bg-blue-600 text-white px-6 py-3 rounded-lg"
+            className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg"
           >
             Retry
           </button>
@@ -261,7 +342,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
             {/* Mobile filter button */}
             <button
               onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="lg:hidden fixed bottom-6 right-6 z-50 bg-[#3B82F6] hover:bg-blue-600 text-white p-4 rounded-full shadow-lg"
+              className="lg:hidden fixed bottom-6 right-6 z-50 bg-blue-600 hover:bg-blue-700 text-white p-4 rounded-full shadow-lg"
             >
               {sidebarOpen ? (
                 <X className="w-6 h-6" />
@@ -287,7 +368,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
             <motion.div
               className={`${
                 sidebarOpen ? "translate-x-0" : "-translate-x-full"
-              } lg:translate-x-0 fixed lg:sticky lg:top-6 top-0 left-0 h-full lg:h-auto w-80 flex-shrink-0 bg-[#0F1419] lg:bg-transparent z-40 transition-transform duration-300 overflow-y-auto`}
+              } lg:translate-x-0 fixed lg:sticky lg:top-6 top-0 left-0 h-full lg:h-auto w-80 flex-shrink-0 bg-[#0F1419] lg:bg-transparent z-40 transition-transform duration-300 overflow-y-auto thin-scroll`}
               initial={{ opacity: 0, x: -24 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ duration: 0.5, delay: 0.1 }}
@@ -308,7 +389,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                         setKeywordSearch(e.target.value);
                         setCurrentPage(1);
                       }}
-                      className="w-full bg-[#0F1419] border border-gray-700 rounded-lg pl-10 pr-4 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#3B82F6]"
+                      className="w-full bg-[#0F1419] border border-gray-700 rounded-lg pl-10 pr-4 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-600"
                     />
                   </div>
                 </div>
@@ -324,7 +405,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                         setCurrentPage(1);
                         setSidebarOpen(false);
                       }}
-                      className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-[#3B82F6]"
+                      className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-blue-600"
                     >
                       <option value="all">All Locations</option>
                       {locations.map((loc) => (
@@ -347,7 +428,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                         setWorkTypeFilter(e.target.value);
                         setCurrentPage(1);
                       }}
-                      className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-[#3B82F6]"
+                      className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-blue-600"
                     >
                       <option value="all">All Types</option>
                       <option value="full-time">Full-time</option>
@@ -376,14 +457,14 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                     minStepsBetweenThumbs={1}
                   >
                     <Slider.Track className="bg-gray-700 relative grow rounded-full h-2">
-                      <Slider.Range className="absolute bg-[#3B82F6] rounded-full h-full" />
+                      <Slider.Range className="absolute bg-blue-600 rounded-full h-full" />
                     </Slider.Track>
                     <Slider.Thumb
-                      className="block w-4 h-4 bg-white border-2 border-[#3B82F6] rounded-full shadow-lg focus:outline-none"
+                      className="block w-4 h-4 bg-white border-2 border-blue-600 rounded-full shadow-lg focus:outline-none"
                       aria-label="Min age"
                     />
                     <Slider.Thumb
-                      className="block w-4 h-4 bg-white border-2 border-[#3B82F6] rounded-full shadow-lg focus:outline-none"
+                      className="block w-4 h-4 bg-white border-2 border-blue-600 rounded-full shadow-lg focus:outline-none"
                       aria-label="Max age"
                     />
                   </Slider.Root>
@@ -393,7 +474,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                 <div>
                   <h3 className="text-white font-semibold mb-4">Experience</h3>
                   <div className="relative">
-                    <select className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-[#3B82F6]">
+                    <select className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-blue-600">
                       <option>Any experience</option>
                       <option>&lt; 1 year</option>
                       <option>1–3 years</option>
@@ -410,7 +491,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                     Qualification
                   </h3>
                   <div className="relative">
-                    <select className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-[#3B82F6]">
+                    <select className="w-full bg-[#0F1419] border border-gray-700 rounded-lg px-4 py-2 text-sm text-white appearance-none focus:outline-none focus:border-blue-600">
                       <option>Any qualification</option>
                       <option>Certificate</option>
                       <option>Bachelor Degree</option>
@@ -423,7 +504,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
 
                 <button
                   onClick={resetFilters}
-                  className="w-full bg-[#3B82F6] hover:bg-blue-600 text-white font-semibold py-3 rounded-lg transition-colors"
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-lg transition-colors"
                 >
                   Reset Filters
                 </button>
@@ -442,13 +523,13 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                 <div className="flex items-center gap-4">
                   <button
                     onClick={() => setViewMode("list")}
-                    className={`p-2 rounded ${viewMode === "list" ? "bg-[#3B82F6]" : "bg-[#1A1F2E]"}`}
+                    className={`hidden md:block p-2 rounded ${viewMode === "list" ? "bg-blue-600" : "bg-[#1A1F2E]"}`}
                   >
                     <List className="w-5 h-5" />
                   </button>
                   <button
                     onClick={() => setViewMode("grid")}
-                    className={`p-2 rounded ${viewMode === "grid" ? "bg-[#3B82F6]" : "bg-[#1A1F2E]"}`}
+                    className={`hidden md:block p-2 rounded ${viewMode === "grid" ? "bg-blue-600" : "bg-[#1A1F2E]"}`}
                   >
                     <Grid className="w-5 h-5" />
                   </button>
@@ -509,7 +590,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                   </p>
                   <button
                     onClick={resetFilters}
-                    className="bg-[#3B82F6] hover:bg-blue-600 text-white px-6 py-3 rounded-lg font-medium transition-colors"
+                    className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg font-medium transition-colors"
                   >
                     Clear Filters
                   </button>
@@ -564,7 +645,7 @@ export const ResultsPage = ({ searchParams, onViewProfile }) => {
                           onClick={() => handlePageChange(page)}
                           className={`w-10 h-10 flex items-center justify-center rounded border ${
                             currentPage === page
-                              ? "bg-[#3B82F6] border-[#3B82F6] text-white"
+                              ? "bg-blue-600 border-blue-600 text-white"
                               : "bg-[#1A1F2E] border-gray-700 hover:bg-gray-700 text-white"
                           }`}
                         >

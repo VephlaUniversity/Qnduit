@@ -1,10 +1,16 @@
 import { PlanCard } from "./PlanCards";
+import { usePlanAction } from "./hooks/usePlanAction";
 
 export const TalentPlans = ({
   selectedPlan,
   onSelectPlan,
   onPlanAction,
+  alwaysActive = false,
+  showPayLater = true,
+  freeCtaText = "Create My Free Account →",
+  publicCtaText = "List My Profile Here →",
 }) => {
+  const { pending, submit } = usePlanAction(onPlanAction);
 
   const freeIcon = (
     <svg
@@ -56,13 +62,16 @@ export const TalentPlans = ({
         description="Get Started Instantly"
         price={0.0}
         icon={freeIcon}
-        features={["Apply to jobs", "View jobs details", "Build your profile"]}
-        ctaText="Create My Free Account →"
+        features={["Build your profile", "Apply to jobs", "Get Interview Invites", "Send and receive messages for free (Limited)", "Follow employers and other users to keep track of job postings and updates"]}
+        ctaText={freeCtaText}
         isSelected={selectedPlan === "free"}
         onSelect={onSelectPlan}
-        onCTAClick={onPlanAction}
+        onCTAClick={submit}
+        pending={pending}
         variant="default"
         disableWhenNotSelected={false}
+        alwaysActive={alwaysActive}
+        showPayLater={showPayLater}
       />
 
       <PlanCard
@@ -75,13 +84,18 @@ export const TalentPlans = ({
           "Stay discoverable 24/7",
           "Stand out with a premium placement",
           "Showcase your skills to the right audience",
+          "Enjoy unlimited messaging with employers and other users",
+          "Get a dedicated public portfolio page with a shareable link",
         ]}
-        ctaText="List My Profile Here →"
+        ctaText={publicCtaText}
         isSelected={selectedPlan === "public"}
         onSelect={onSelectPlan}
-        onCTAClick={onPlanAction}
+        onCTAClick={submit}
+        pending={pending}
         variant="highlighted"
         disableWhenNotSelected={false}
+        alwaysActive={alwaysActive}
+        showPayLater={showPayLater}
       />
     </div>
   );

@@ -1,17 +1,21 @@
+import { useAdminSubscriptionAction } from "../hooks/useAdminSubscriptionAction";
+import { AdminDowngradeSubscriptionDialog } from "./AdminDowngradeSubscriptionDialog";
+import { AdminEmployerPlanRequestDialog } from "./AdminEmployerPlanRequestDialog";
+import { useAdminCancellation } from "../hooks/useAdminCancellation";
+import { AdminCancelSubscriptionDialog } from "./AdminCancelSubscriptionDialog";
+import { useAdminInvoice } from "../hooks/useAdminInvoice";
+import { AdminInvoiceDialog } from "./AdminInvoiceDialog";
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Briefcase,
   ScanSearch,
   Gift,
-  MoreVertical,
-  XCircle,
-  ArrowDownCircle,
-  Send,
   Building2,
 } from "lucide-react";
 import { toast } from "sonner";
 import axios from "axios";
+import { SubscriptionActionMenu } from "./SubscriptionActionMenu";
 import { SubscriptionDetailModal } from "./SubscriptionDetailModal";
 import { API_BASE_URL } from "../utils/api";
 
@@ -48,7 +52,7 @@ const formatStatus = (status) => {
     active: "Active",
     pending: "Pending",
     past_due: "Past Due",
-    canceled: "Canceled",
+    canceled: "Cancelled",
     expired: "Expired",
   };
 
@@ -58,7 +62,7 @@ const formatStatus = (status) => {
 const statusStyle = {
   Active: "text-emerald-500",
   Expired: "text-red-500",
-  Canceled: "text-red-500",
+  Cancelled: "text-red-500",
   Pending: "text-yellow-500",
   "Past Due": "text-orange-500",
 };
@@ -77,70 +81,15 @@ const getAvatarUrl = (avatar) => {
   return avatar.url || null;
 };
 
-const RowMenu = ({ row }) => {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className="relative">
-      <button
-        onClick={() => setOpen((value) => !value)}
-        className="text-gray-400 hover:text-white p-1"
-      >
-        <MoreVertical className="w-4 h-4" />
-      </button>
-
-      {open && (
-        <div className="absolute right-0 mt-1 w-48 bg-[#2A2A2E] border border-white/10 rounded-lg shadow-xl overflow-hidden z-20">
-          <button
-            onClick={() => {
-              toast.info(
-                "Subscription cancellation will be connected to Flutterwave subscription management."
-              );
-              setOpen(false);
-            }}
-            className="w-full text-left px-4 py-2.5 text-red-500 hover:bg-white/10 flex items-center gap-2"
-          >
-            <XCircle className="w-4 h-4" />
-            Cancel Subscription
-          </button>
-
-          <button
-            onClick={() => {
-              toast.info(
-                "Downgrade will be connected after the Flutterwave subscription plan update flow is implemented."
-              );
-              setOpen(false);
-            }}
-            className="w-full text-left px-4 py-2.5 text-gray-200 hover:bg-white/10 flex items-center gap-2"
-          >
-            <ArrowDownCircle className="w-4 h-4" />
-            Downgrade Subscription
-          </button>
-
-          <button
-            onClick={() => {
-              toast.info(
-                "Invoice sending will be connected to the Qnduit email service."
-              );
-              setOpen(false);
-            }}
-            className="w-full text-left px-4 py-2.5 text-gray-200 hover:bg-white/10 flex items-center gap-2"
-          >
-            <Send className="w-4 h-4" />
-            Send Invoice
-          </button>
-        </div>
-      )}
-    </div>
-  );
-};
-
 const SubscriptionTable = ({
   title,
   rows,
   loading,
   onViewAll,
   onViewDetails,
+  onInvoice,
+  onCancel,
+  onDowngrade,
 }) => (
   <div className="mb-8">
     <div className="flex items-center justify-between mb-4">
@@ -216,7 +165,7 @@ const SubscriptionTable = ({
 
                 <td className="py-4">
                   <div className="flex items-center justify-end gap-2">
-                    <RowMenu row={row} />
+                    <SubscriptionActionMenu onDowngrade={trigger => onDowngrade(row, trigger)} onCancel={trigger => onCancel(row, trigger)} onSendInvoice={trigger => onInvoice(row, trigger)} />
 
                     <button
                       onClick={() => onViewDetails(row)}
@@ -236,6 +185,11 @@ const SubscriptionTable = ({
 );
 
 export const SubscriptionPlans = () => {
+  const invoice = useAdminInvoice();
+  const [revision, setRevision] = useState(0);
+  const cancellation = useAdminCancellation(() => setRevision(value => value + 1));
+  const downgrade = useAdminSubscriptionAction("downgrade");
+  const employerRequest = useAdminSubscriptionAction("plan-request", () => setRevision(value => value + 1));
   const navigate = useNavigate();
 
   const [stats, setStats] = useState({
@@ -255,7 +209,7 @@ export const SubscriptionPlans = () => {
   useEffect(() => {
     const loadData = async () => {
       try {
-        setLoading(true);
+        if (!revision) setLoading(true);
 
         const headers = getAuthHeaders();
 
@@ -323,10 +277,14 @@ export const SubscriptionPlans = () => {
     };
 
     loadData();
-  }, []);
+  }, [revision]);
 
   return (
     <div className="min-h-screen bg-[#0E0E10] p-4 md:p-6 lg:p-8">
+      <AdminInvoiceDialog flow={invoice} />
+      <AdminCancelSubscriptionDialog flow={cancellation} />
+      <AdminDowngradeSubscriptionDialog flow={downgrade} />
+      <AdminEmployerPlanRequestDialog flow={employerRequest} />
       <div className="flex items-center gap-3 mb-6">
         <div className="w-1 h-8 bg-blue-600 rounded-full" />
 
@@ -395,6 +353,9 @@ export const SubscriptionPlans = () => {
               "/admin-dashboard/subscription/candidates"
             )
           }
+          onInvoice={invoice.open}
+          onCancel={cancellation.open}
+          onDowngrade={downgrade.open}
           onViewDetails={setActiveCandidate}
         />
 
@@ -407,6 +368,9 @@ export const SubscriptionPlans = () => {
               "/admin-dashboard/subscription/employers"
             )
           }
+          onInvoice={invoice.open}
+          onCancel={cancellation.open}
+          onDowngrade={(row, trigger) => employerRequest.open(row, trigger, "downgrade")}
           onViewDetails={setActiveEmployer}
         />
       </div>

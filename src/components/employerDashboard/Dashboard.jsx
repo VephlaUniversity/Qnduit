@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { Briefcase, FileText, Gift, Bookmark } from "lucide-react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { Briefcase, FileText, Gift, Bookmark, Users, MousePointerClick } from "lucide-react";
 import {
   BarChart,
   Bar,
@@ -12,155 +12,125 @@ import {
 import RecentApplication from "./RecentApplication";
 import axios from "axios";
 import { API_BASE_URL } from "../utils/api";
+import { useAuth } from "../hooks/useAuth";
+import { startMessagePolling } from "../utils/messagePolling";
 
 const Dashboard = () => {
+  const { user } = useAuth();
+  const token = localStorage.getItem("token");
+  const employerId = user?.id || user?._id;
+  if (user?.userType !== "employer" || !employerId || !token) return null;
+  // All private dashboard state, including existing children, belongs to this session.
+  return <EmployerDashboard key={`${employerId}:${token}`} employerId={employerId} token={token} />;
+};
+
+const EmployerDashboard = ({ employerId, token }) => {
   const [chartPeriod, setChartPeriod] = useState("month");
-  const [postedJobsCount, setPostedJobsCount] = useState(0);
-  const [applicationsCount, setApplicationsCount] = useState(0);
-  const [reviewCount, setReviewCount] = useState(0);
-  const [wishlistCount, setWishlistCount] = useState(0);
+  const [postedJobs, setPostedJobs] = useState({ value: null, error: false });
+  const [summary, setSummary] = useState({ data: null, error: false });
+  const [wishlist, setWishlist] = useState({ value: null, error: false });
 
-  // Load dynamic stats from backend
+  const summaryLoop = useRef(null);
+  const refreshApplicationSummary = useCallback(() => {
+    summaryLoop.current?.cancel();
+    summaryLoop.current?.wake();
+  }, []);
+
   useEffect(() => {
-    const loadStats = async () => {
-      const token = localStorage.getItem("token");
+    let active = true;
+    const current = () => active && localStorage.getItem("token") === token;
+    const loop = startMessagePolling({
+      intervalMs: 15000, maxDelayMs: 60000,
+      async run(signal) {
+        if (!current()) return false;
+        const { data } = await axios.get(`${API_BASE_URL}/api/applications/employer`, {
+          headers: { Authorization: `Bearer ${token}` }, params: { summaryOnly: true }, signal, timeout: 15000,
+        });
+        if (signal.aborted || !current()) return false;
+        if (!["totalApplications", "reviewedApplications", "externalTalents", "externalClicks"]
+          .every(field => Number.isSafeInteger(data[field]) && data[field] >= 0)) throw new Error("Invalid summary response");
+        setSummary({ data, error: false });
+      },
+      onSuccess() {},
+      onError() { if (current()) setSummary(previous => ({ ...previous, error: true })); },
+      onUnauthorized() { if (current()) setSummary({ data: null, error: true }); },
+    });
+    summaryLoop.current = loop;
+    loop.wake();
+    return () => { active = false; loop.stop(); summaryLoop.current = null; };
+  }, [token]);
+  const summaryValue = field => summary.data ? String(summary.data[field]) : summary.error ? "—" : "…";
 
-      if (!token) {
-        console.error("No authentication token found");
-        return;
-      }
-
+  // A count is confirmed only after its own valid response. One failed stat
+  // must not hide another successful stat or erase a previously loaded figure.
+  useEffect(() => {
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && localStorage.getItem("token") === token;
+    const loadCount = async (path, field, setCount) => {
       try {
-        const headers = {
-          Authorization: `Bearer ${token}`,
-        };
-
-        const [
-          jobsResponse,
-          applicationsResponse,
-          savedCandidatesResponse,
-        ] = await Promise.all([
-          // Posted Jobs
-          axios.get(
-            `${API_BASE_URL}/api/jobs/my-jobs`,
-            { headers }
-          ),
-
-          // Applications
-          axios.get(
-            `${API_BASE_URL}/api/applications/employer`,
-            { headers }
-          ),
-
-          // Saved Candidates / Wishlist
-          axios.get(
-            `${API_BASE_URL}/api/employers/saved-candidates`,
-            { headers }
-          ),
-        ]);
-
-        const jobs = jobsResponse.data?.jobs || [];
-        const applications =
-          applicationsResponse.data?.applications || [];
-        const savedCandidates =
-          savedCandidatesResponse.data?.savedCandidates || [];
-
-        setPostedJobsCount(jobs.length);
-
-        setApplicationsCount(applications.length);
-
-        const reviewedApplications = applications.filter(
-          (application) => application.status === "Seen"
-        );
-
-        setReviewCount(reviewedApplications.length);
-
-        setWishlistCount(savedCandidates.length);
-
-      } catch (error) {
-        console.error(
-          "Failed to load dashboard stats:",
-          error.response?.data || error.message
-        );
+        const { data } = await axios.get(`${API_BASE_URL}${path}`, {
+          headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+        });
+        if (data?.success === false || !Array.isArray(data?.[field])) throw new Error("Invalid count response");
+        if (current()) setCount({ value: data[field].length, error: false });
+      } catch {
+        if (current()) setCount(previous => ({ ...previous, error: true }));
       }
     };
-
-    loadStats();
-  }, []);
+    loadCount("/api/jobs/my-jobs", "jobs", setPostedJobs);
+    loadCount("/api/employers/saved-candidates", "savedCandidates", setWishlist);
+    return () => controller.abort();
+  }, [token]);
+  const countValue = state => state.value !== null ? String(state.value) : state.error ? "—" : "…";
 
   const stats = [
     {
       icon: Briefcase,
       label: "Posted Jobs",
-      value: String(postedJobsCount),
+      value: countValue(postedJobs),
       color: "bg-blue-600",
     },
     {
       icon: FileText,
-      label: "Application",
-      value: String(applicationsCount),
+      label: "Internal Applications",
+      value: summaryValue("totalApplications"),
       color: "bg-red-600",
     },
     {
       icon: Gift,
-      label: "Review",
-      value: String(reviewCount),
+      label: "Internal Reviews",
+      value: summaryValue("reviewedApplications"),
       color: "bg-blue-500",
     },
     {
       icon: Bookmark,
       label: "Wishlist",
-      value: String(wishlistCount),
+      value: countValue(wishlist),
       color: "bg-yellow-500",
     },
+    { icon: Users, label: "External Talents", value: summaryValue("externalTalents"), color: "bg-blue-600" },
+    { icon: MousePointerClick, label: "External clicks", value: summaryValue("externalClicks"), color: "bg-blue-500" },
   ];
 
-  const getChartData = () => {
-    const monthData = [
-      { name: "Jan", views: 420 },
-      { name: "Feb", views: 380 },
-      { name: "Mar", views: 540 },
-      { name: "Apr", views: 470 },
-      { name: "May", views: 620 },
-      { name: "Jun", views: 590 },
-      { name: "Jul", views: 680 },
-      { name: "Aug", views: 720 },
-      { name: "Sep", views: 650 },
-      { name: "Oct", views: 710 },
-      { name: "Nov", views: 780 },
-      { name: "Dec", views: 820 },
-    ];
-    const weekData = [
-      { name: "Mon", views: 120 },
-      { name: "Tue", views: 150 },
-      { name: "Wed", views: 180 },
-      { name: "Thu", views: 140 },
-      { name: "Fri", views: 200 },
-      { name: "Sat", views: 90 },
-      { name: "Sun", views: 85 },
-    ];
-    const dayData = Array.from({ length: 24 }, (_, i) => ({
-      name: `${i}:00`,
-      views: Math.floor(Math.random() * 50) + 10,
-    }));
-    const yearData = [
-      { name: "2020", views: 5200 },
-      { name: "2021", views: 6100 },
-      { name: "2022", views: 7300 },
-      { name: "2023", views: 8500 },
-      { name: "2024", views: 9200 },
-    ];
-    switch (chartPeriod) {
-      case "day":
-        return dayData;
-      case "week":
-        return weekData;
-      case "year":
-        return yearData;
-      default:
-        return monthData;
+  const [chart, setChart] = useState({ period: null, loading: true, data: null, error: false });
+  useEffect(() => {
+    const controller = new AbortController();
+    setChart({ period: chartPeriod, loading: true, data: null, error: false });
+    async function loadChart() {
+      try {
+        const { data } = await axios.get(`${API_BASE_URL}/api/profiles/employer/${encodeURIComponent(employerId)}/views/summary`, {
+          params: { period: chartPeriod }, signal: controller.signal,
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!controller.signal.aborted) setChart({ period: chartPeriod, loading: false, data, error: false });
+      } catch {
+        if (!controller.signal.aborted) setChart({ period: chartPeriod, loading: false, data: null, error: true });
+      }
     }
-  };
+    loadChart();
+    return () => controller.abort();
+  }, [chartPeriod, employerId, token]);
+  const chartLoading = chart.loading || chart.period !== chartPeriod;
 
   const CustomTooltip = ({ active, payload }) => {
     if (active && payload && payload.length) {
@@ -184,7 +154,7 @@ const Dashboard = () => {
       </div>
 
       {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-4">
         {stats.map((stat, index) => {
           const Icon = stat.icon;
           return (
@@ -208,6 +178,8 @@ const Dashboard = () => {
         })}
       </div>
 
+      {summary.error && <p role="status" className="mb-4 text-sm text-gray-400">Unable to refresh application figures. Retrying automatically.</p>}
+
       {/* Chart */}
       <div className="bg-[#1A1A1E] rounded-lg p-6 border border-white/5 mb-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-6 gap-4">
@@ -230,8 +202,11 @@ const Dashboard = () => {
             ))}
           </div>
         </div>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={getChartData()}>
+        {chartLoading ? <div className="h-[300px] flex items-center justify-center text-gray-400" role="status">Loading profile views…</div>
+          : chart.error ? <div className="h-[300px] flex items-center justify-center text-red-400" role="alert">Unable to load profile views. Select a period to try again.</div>
+          : chart.data.total === 0 ? <div className="h-[300px] flex items-center justify-center text-gray-400">No profile views in this period.</div>
+          : <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={chart.data.buckets}>
             <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" />
             <XAxis
               dataKey="name"
@@ -255,11 +230,11 @@ const Dashboard = () => {
               animationDuration={800}
             />
           </BarChart>
-        </ResponsiveContainer>
+        </ResponsiveContainer>}
       </div>
 
       {/* Recent Applicants */}
-      <RecentApplication />
+      <RecentApplication pageSize={6} onApplicationChange={refreshApplicationSummary} />
     </div>
   );
 };

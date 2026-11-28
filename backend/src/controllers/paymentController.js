@@ -1,3 +1,11 @@
+import { EMPLOYER_PLANS } from "../config/employerPlans.js";
+import { TALENT_PLANS } from "../config/talentPlans.js";
+import { createEmployerUpgradeCheckout } from "./employerUpgradeController.js";
+import { getEmployerPlan } from "../services/employerPlan.js";
+import process from "node:process";
+import { initiateSubscriptionCheckout, selectUnpaidSubscription, activateVerifiedSubscription, recordFailedSubscriptionPayment, currentPendingDowngrade } from "../services/subscriptionLifecycle.js";
+import { loadSubscriptionEvidence } from "../services/subscriptionStatus.js";
+import { resolveTalentPublication } from "../services/talentPublication.js";
 import flutterwave from "../utils/flutterwave.js";
 import crypto from "crypto";
 import Talent from "../models/Talent.js";
@@ -7,45 +15,11 @@ import Employer from "../models/Employer.js";
 import EmployerSubscription from "../models/EmployerSubscription.js";
 import EmployerPayment from "../models/EmployerPayment.js";
 
-// EMPLOYER PLANS
-
-const EMPLOYER_PLANS = {
-  bronze: {
-    amount: 6.99,
-    currency: "USD",
-    paymentPlanId: Number(
-      process.env.FLW_EMPLOYER_BRONZE_PLAN_ID
-    ),
-  },
-
-  silver: {
-    amount: 8.99,
-    currency: "USD",
-    paymentPlanId: Number(
-      process.env.FLW_EMPLOYER_SILVER_PLAN_ID
-    ),
-  },
-
-  platinum: {
-    amount: 12.99,
-    currency: "USD",
-    paymentPlanId: Number(
-      process.env.FLW_EMPLOYER_PLATINUM_PLAN_ID
-    ),
-  },
-};
-
-
-// TALENT PLANS
-
-const TALENT_PLANS = {
-  public: {
-    amount: 1.99,
-    currency: "USD",
-    paymentPlanId: Number(
-      process.env.FLW_TALENT_PUBLIC_PLAN_ID
-    ),
-  },
+const respondLifecycleError = (error, res, next) => {
+  if (typeof error.code === "string" && error.code.startsWith("SUBSCRIPTION_")) {
+    return res.status(error.status || 503).json({ success: false, code: error.code, message: error.message });
+  }
+  next(error);
 };
 
 // CREATE TALENT CHECKOUT
@@ -56,32 +30,14 @@ export const createCheckoutSession = async (
   next
 ) => {
   try {
+    if (req.user.role !== "talent") return res.status(403).json({ message: "Talent account required." });
     const talentId = req.user._id;
     const { plan } = req.body;
 
     // FREE PLAN
 
     if (plan === "free") {
-      const talent = await Talent.findById(talentId);
-
-      if (!talent) {
-        return res.status(404).json({
-          success: false,
-          message: "Talent not found",
-        });
-      }
-
-      if (!talent.isVerified) {
-        return res.status(403).json({
-          success: false,
-          message: "Please verify your email first",
-        });
-      }
-
-      talent.selectedPlan = "free";
-      talent.paymentStatus = "none";
-
-      await talent.save();
+      await selectUnpaidSubscription({ role: "talent", accountId: talentId, plan });
 
       return res.json({
         success: true,
@@ -93,7 +49,7 @@ export const createCheckoutSession = async (
 
     // VALIDATE PAID PLAN
 
-    const selectedPlan = TALENT_PLANS[plan];
+    const selectedPlan = Object.hasOwn(TALENT_PLANS, plan) ? TALENT_PLANS[plan] : null;
 
     if (!selectedPlan) {
       return res.status(400).json({
@@ -154,20 +110,8 @@ export const createCheckoutSession = async (
         .randomBytes(4)
         .toString("hex")}`;
 
-    await TalentPayment.create({
-      talent: talent._id,
-      provider: "flutterwave",
-      txRef,
-      amount: selectedPlan.amount,
-      currency: selectedPlan.currency,
-      plan,
-      type: "subscription",
-      status: "pending",
-      metadata: {
-        talentId: talent._id.toString(),
-        plan,
-      },
-    });
+    await initiateSubscriptionCheckout({ role: "talent", accountId: talent._id, plan, txRef,
+      amount: selectedPlan.amount, currency: selectedPlan.currency, paymentPlanId: selectedPlan.paymentPlanId });
 
     // FLUTTERWAVE CHECKOUT
 
@@ -222,11 +166,6 @@ export const createCheckoutSession = async (
       }
     );
 
-    talent.selectedPlan = plan;
-    talent.paymentStatus = "pending";
-
-    await talent.save();
-
     return res.json({
       success: true,
       checkoutUrl:
@@ -240,7 +179,7 @@ export const createCheckoutSession = async (
         error.message
     );
 
-    next(error);
+    respondLifecycleError(error, res, next);
   }
 };
 
@@ -275,7 +214,7 @@ export const talentFlutterwaveCallback = async (
     }
 
     const response = await flutterwave.get(
-      `/transactions/${transaction_id}/verify`
+      `/transactions/${encodeURIComponent(transaction_id)}/verify`
     );
 
     const transaction =
@@ -285,32 +224,21 @@ export const talentFlutterwaveCallback = async (
       !transaction ||
       transaction.status !== "successful" ||
       transaction.tx_ref !== payment.txRef ||
-      transaction.currency !== payment.currency ||
-      Number(transaction.amount) <
-        Number(payment.amount)
+      (payment.metadata?.discountCheckoutAttemptId
+        ? String(transaction.id) !== String(transaction_id)
+        : (transaction.currency !== payment.currency || Number(transaction.amount) < Number(payment.amount)))
     ) {
-      payment.status = "failed";
-
-      payment.failureReason =
-        "Flutterwave transaction verification failed";
-
-      payment.transactionId =
-        transaction_id.toString();
-
-      await payment.save();
+      await recordFailedSubscriptionPayment({ role: "talent", paymentId: payment._id });
 
       return res.redirect(
         `${process.env.FRONTEND_URL}/payment/cancelled`
       );
     }
 
-    await activateTalentPayment(
-      payment,
-      transaction
-    );
+    const activation = await activateTalentPayment(payment, transaction);
 
     return res.redirect(
-      `${process.env.FRONTEND_URL}/payment/success`
+      `${process.env.FRONTEND_URL}/payment/success${activation.activated ? "" : "?activation=blocked"}`
     );
   } catch (error) {
     console.error(
@@ -319,146 +247,43 @@ export const talentFlutterwaveCallback = async (
         error.message
     );
 
-    next(error);
+    respondLifecycleError(error, res, next);
   }
 };
 
 // ACTIVATE TALENT PAYMENT
 
-export const activateTalentPayment = async (
-  payment,
-  transaction
-) => {
-  const talent =
-    await Talent.findById(
-      payment.talent
-    );
-
-  if (!talent) {
-    throw new Error(
-      "Talent not found"
-    );
-  }
-
-  const startDate =
-    new Date();
-
-  const endDate =
-    new Date(startDate);
-
-  endDate.setMonth(
-    endDate.getMonth() + 1
-  );
-
-  payment.transactionId =
-    transaction.id?.toString();
-
-  payment.flwRef =
-    transaction.flw_ref;
-
-  payment.status =
-    "successful";
-
-  payment.paidAt =
-    new Date();
-
-  payment.metadata = {
-    ...(payment.metadata || {}),
-
-    flutterwaveStatus:
-      transaction.status,
-
-    paymentType:
-      transaction.payment_type,
-
-    chargedAmount:
-      transaction.charged_amount,
-  };
-
-  await payment.save();
-
-  await TalentSubscription.findOneAndUpdate(
-    {
-      talent:
-        talent._id,
-    },
-
-    {
-      talent:
-        talent._id,
-
-      provider:
-        "flutterwave",
-
-      flutterwavePlanId:
-        Number(
-          process.env
-            .FLW_TALENT_PUBLIC_PLAN_ID
-        ),
-
-      flutterwaveCustomerEmail:
-        talent.email,
-
-      plan:
-        payment.plan,
-
-      status:
-        "active",
-
-      currentPeriodStart:
-        startDate,
-
-      currentPeriodEnd:
-        endDate,
-
-      cancelAtPeriodEnd:
-        false,
-
-      lastTransactionId:
-        transaction.id?.toString(),
-
-      lastTxRef:
-        payment.txRef,
-    },
-
-    {
-      upsert: true,
-      new: true,
-    }
-  );
-
-  talent.selectedPlan =
-    payment.plan;
-
-  talent.paymentStatus =
-    "active";
-
-  await talent.save();
-};
+export const activateTalentPayment = (payment, transaction) =>
+  activateVerifiedSubscription({ role: "talent", paymentId: payment._id, transaction });
 
 // Get Talent Subscription
 export const getMySubscription = async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
   try {
+    if (req.user.role !== "talent") {
+      return res.status(403).json({ message: "Talent account required." });
+    }
     const subscription = await TalentSubscription.findOne({
       talent: req.user._id,
     });
 
-    if (!subscription) {
-      return res.json({
-        success: true,
-        subscription: null,
-      });
-    }
-
+    const publication = await resolveTalentPublication(req.user._id);
+    // Match the existing downgrade reader's projected activation evidence.
+    const pendingDowngrade = publication.subscriptionStatus.paidEligible
+      ? await currentPendingDowngrade({ role: "talent", accountId: req.user._id,
+        subscription: (await loadSubscriptionEvidence({ role: "talent", accountId: req.user._id })).subscription })
+      : null;
     res.json({
       success: true,
+      accountId: String(req.user._id),
       subscription,
+      ...publication,
+      pendingDowngrade,
     });
   } catch (error) {
-    next(error);
+    respondLifecycleError(error, res, next);
   }
 };
-
 
 // CREATE EMPLOYER CHECKOUT SESSION
 
@@ -468,17 +293,19 @@ export const createEmployerCheckoutSession = async (
   next
 ) => {
   try {
+    if (req.user.role !== "employer") return res.status(403).json({ message: "Employer account required." });
+    if (req.body && (Object.hasOwn(req.body, "requestId") || Object.hasOwn(req.body, "previewToken"))) return createEmployerUpgradeCheckout(req, res, next);
     const employerId = req.user._id;
     const { plan } = req.body;
 
-    const selectedPlan = EMPLOYER_PLANS[plan];
+    const selectedPlan = Object.hasOwn(EMPLOYER_PLANS, plan) ? EMPLOYER_PLANS[plan] : null;
 
     if (!selectedPlan) {
       return res.status(400).json({
         success: false,
         message: "Invalid employer payment plan",
       });
-    } 
+    }
 
     if (!selectedPlan.paymentPlanId) {
       return res.status(500).json({
@@ -529,19 +356,8 @@ export const createEmployerCheckoutSession = async (
       }`.trim();
 
     // Create pending payment record BEFORE redirecting
-    await EmployerPayment.create({
-      employer: employer._id,
-      provider: "flutterwave",
-      txRef,
-      amount: selectedPlan.amount,
-      currency: selectedPlan.currency,
-      plan,
-      type: "subscription",
-      status: "pending",
-      metadata: {
-        employerId: employer._id.toString(),
-      },
-    });
+    await initiateSubscriptionCheckout({ role: "employer", accountId: employer._id, plan, txRef,
+      amount: selectedPlan.amount, currency: selectedPlan.currency, paymentPlanId: selectedPlan.paymentPlanId });
 
     const response = await flutterwave.post("/payments", {
       tx_ref: txRef,
@@ -579,11 +395,6 @@ export const createEmployerCheckoutSession = async (
       },
     });
 
-    employer.selectedPlan = plan;
-    employer.paymentStatus = "pending";
-
-    await employer.save();
-
     return res.json({
       success: true,
       checkoutUrl: response.data?.data?.link,
@@ -595,7 +406,7 @@ export const createEmployerCheckoutSession = async (
       error.response?.data || error.message
     );
 
-    next(error);
+    respondLifecycleError(error, res, next);
   }
 };
 
@@ -608,7 +419,6 @@ export const employerFlutterwaveCallback = async (
 ) => {
   try {
     const {
-      status,
       tx_ref,
       transaction_id,
     } = req.query;
@@ -631,7 +441,7 @@ export const employerFlutterwaveCallback = async (
 
     // Always verify with Flutterwave
     const response = await flutterwave.get(
-      `/transactions/${transaction_id}/verify`
+      `/transactions/${encodeURIComponent(transaction_id)}/verify`
     );
 
     const transaction = response.data?.data;
@@ -640,30 +450,21 @@ export const employerFlutterwaveCallback = async (
       !transaction ||
       transaction.status !== "successful" ||
       transaction.tx_ref !== payment.txRef ||
-      transaction.currency !== payment.currency ||
-      Number(transaction.amount) < Number(payment.amount)
+      (payment.metadata?.discountCheckoutAttemptId
+        ? String(transaction.id) !== String(transaction_id)
+        : (transaction.currency !== payment.currency || Number(transaction.amount) < Number(payment.amount)))
     ) {
-      payment.status = "failed";
-      payment.failureReason =
-        "Flutterwave transaction verification failed";
-
-      payment.transactionId =
-        transaction_id.toString();
-
-      await payment.save();
+      await recordFailedSubscriptionPayment({ role: "employer", paymentId: payment._id });
 
       return res.redirect(
         `${process.env.FRONTEND_URL}/employer/payment/cancelled`
       );
     }
 
-    await activateEmployerPayment(
-      payment,
-      transaction
-    );
+    const activation = await activateEmployerPayment(payment, transaction);
 
     return res.redirect(
-      `${process.env.FRONTEND_URL}/employer/payment/success`
+      `${process.env.FRONTEND_URL}/employer/payment/success${activation.activated ? "" : "?activation=blocked"}`
     );
   } catch (error) {
     console.error(
@@ -671,90 +472,14 @@ export const employerFlutterwaveCallback = async (
       error.response?.data || error.message
     );
 
-    next(error);
+    respondLifecycleError(error, res, next);
   }
 };
-
 
 // ACTIVATE EMPLOYER SUBSCRIPTION
 
-export const activateEmployerPayment = async (
-  payment,
-  transaction
-) => {
-  const employer = await Employer.findById(
-    payment.employer
-  );
-
-  if (!employer) {
-    throw new Error("Employer not found");
-  }
-
-  const startDate = new Date();
-
-  const endDate = new Date(startDate);
-  endDate.setMonth(endDate.getMonth() + 1);
-
-  payment.transactionId =
-    transaction.id?.toString();
-
-  payment.flwRef = transaction.flw_ref;
-
-  payment.status = "successful";
-
-  payment.paidAt = new Date();
-
-  payment.metadata = {
-    ...(payment.metadata || {}),
-    flutterwaveStatus: transaction.status,
-    paymentType: transaction.payment_type,
-    chargedAmount: transaction.charged_amount,
-  };
-
-  await payment.save();
-
-  await EmployerSubscription.findOneAndUpdate(
-    {
-      employer: employer._id,
-    },
-    {
-      employer: employer._id,
-
-      provider: "flutterwave",
-
-      plan: payment.plan,
-
-      status: "active",
-
-      currentPeriodStart: startDate,
-
-      currentPeriodEnd: endDate,
-
-      cancelAtPeriodEnd: false,
-
-      lastTransactionId:
-        transaction.id?.toString(),
-
-      lastTxRef: payment.txRef,
-    },
-    {
-      upsert: true,
-      new: true,
-    }
-  );
-
-  employer.selectedPlan = payment.plan;
-
-  employer.paymentStatus = "active";
-
-  employer.planExpiresAt = endDate;
-
-  employer.isTrial = false;
-
-  await employer.save();
-};
-
-
+export const activateEmployerPayment = (payment, transaction) =>
+  activateVerifiedSubscription({ role: "employer", paymentId: payment._id, transaction });
 
 // GET EMPLOYER SUBSCRIPTION
 
@@ -764,24 +489,12 @@ export const getEmployerSubscription = async (
   next
 ) => {
   try {
-    const subscription =
-      await EmployerSubscription.findOne({
-        employer: req.user._id,
-      });
-
-    if (!subscription) {
-      return res.json({
-        success: true,
-        subscription: null,
-      });
-    }
-
-    return res.json({
-      success: true,
-      subscription,
-    });
+    res.set("Cache-Control", "private, no-store");
+    if (req.user.role !== "employer") return res.status(403).json({ success: false, message: "Employer account required." });
+    return res.json({ success: true, ...await getEmployerPlan(req.user._id) });
   } catch (error) {
-    next(error);
+    if (error.code === "AUTH_ACCOUNT_MISSING") return res.status(401).json({ success: false, code: error.code, message: error.message });
+    respondLifecycleError(error, res, next);
   }
 };
 
@@ -885,6 +598,7 @@ export const resumeEmployerSubscription = async (
 
 export const employerPayLater = async (req, res, next) => {
   try {
+    if (req.user.role !== "employer") return res.status(403).json({ message: "Employer account required." });
     const employerId = req.user._id;
     const { plan } = req.body;
 
@@ -895,26 +609,7 @@ export const employerPayLater = async (req, res, next) => {
       });
     }
 
-    const employer = await Employer.findById(employerId);
-
-    if (!employer) {
-      return res.status(404).json({
-        success: false,
-        message: "Employer not found",
-      });
-    }
-
-    if (!employer.isVerified) {
-      return res.status(403).json({
-        success: false,
-        message: "Please verify your email first",
-      });
-    }
-
-    employer.selectedPlan = plan;
-    employer.paymentStatus = "pending";
-
-    await employer.save();
+    await selectUnpaidSubscription({ role: "employer", accountId: employerId, plan });
 
     return res.json({
       success: true,
@@ -923,6 +618,6 @@ export const employerPayLater = async (req, res, next) => {
       redirectUrl: `${process.env.FRONTEND_URL}/dashboard`,
     });
   } catch (error) {
-    next(error);
+    respondLifecycleError(error, res, next);
   }
 };

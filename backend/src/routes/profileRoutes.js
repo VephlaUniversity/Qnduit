@@ -5,6 +5,8 @@ import {
   getUserProfile,
   recordProfileView,
   getProfileViews,
+  getProfileViewSummary,
+  getEmployerProfileJobs,
 } from "../controllers/profileController.js";
 
 const router = express.Router();
@@ -20,6 +22,8 @@ router.use((req, res, next) => {
       .json({ message: "Verify your account before viewing profiles" });
   next();
 });
+router.get("/:userType/:userId/views/summary", validateProfileTarget, getProfileViewSummary);
+router.get("/:userType/:userId/jobs", validateProfileTarget, getEmployerProfileJobs);
 router.get("/:userType/:userId", validateProfileTarget, getUserProfile);
 router.post(
   "/:userType/:userId/views",

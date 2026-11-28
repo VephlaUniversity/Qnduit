@@ -1,10 +1,22 @@
+import { useAuth } from "../hooks/useAuth";
+import { browserSessions } from "../utils/requestSafety";
+import { messageRecipient } from "../utils/messageRecipient";
+import SkillBars from "./SkillBars";
+import { applicantReturnQuery } from "../employerDashboard/applicantSearch";
+import {
+  employerFollowParams,
+  employerFollowState,
+} from "../utils/employerFollowNavigation";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeft, MapPin } from "lucide-react";
 import ProfileAvatar from "./ProfileAvatar";
 import { editorPlainText, profileName, profileRequest } from "./profileApi";
+import { sanitizeEmployerAbout } from "../utils/sanitizeEmployerAbout";
+import { getYouTubeVideoId } from "../utils/youtube";
+import EmployerRecentJobs from "./EmployerRecentJobs";
 
-function ProfileContent({ userType, userId }) {
+function ProfileContent({ userType, userId, showEmployerJobs }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [reload, setReload] = useState(0);
@@ -136,6 +148,16 @@ function ProfileContent({ userType, userId }) {
         ? profile.aboutYou || profile.aboutCompany
         : profile.aboutCompany,
   );
+  // Employer text is cleaned with the same allow-list the employer's own page
+  // uses, so bold, lists and links keep their formatting.
+  const aboutHtml = talent
+    ? ""
+    : sanitizeEmployerAbout(
+      profile.accountType === "individual"
+        ? profile.aboutYou || profile.aboutCompany
+        : profile.aboutCompany,
+    );
+  const introVideoId = getYouTubeVideoId(profile.introVideo);
   const image = talent ? profile.avatar : profile.logo;
   const title = talent ? profile.jobTitle : profile.companyIndustry;
 
@@ -159,7 +181,7 @@ function ProfileContent({ userType, userId }) {
                 {profile.location}
               </p>
             )}
-            {profile.address && (
+            {profile.address && (!talent || result.isSelf) && (
               <p className="mt-2 text-sm text-gray-400">
                 Address: {profile.address}
               </p>
@@ -187,10 +209,32 @@ function ProfileContent({ userType, userId }) {
         )}
         <section className="mt-8 border-t border-white/10 pt-6">
           <h2 className="text-lg font-semibold">About</h2>
-          <p className="mt-3 whitespace-pre-line leading-relaxed text-gray-300">
-            {about || "No about information available."}
-          </p>
+          {aboutHtml ? (
+            <div
+              className="mt-3 leading-relaxed text-gray-300 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-6 [&_ol]:pl-6"
+              dangerouslySetInnerHTML={{ __html: aboutHtml }}
+            />
+          ) : (
+            <p className="mt-3 whitespace-pre-line leading-relaxed text-gray-300">
+              {about || "No about information available."}
+            </p>
+          )}
         </section>
+        {introVideoId && (
+          <section className="mt-6">
+            <h2 className="text-lg font-semibold">Introduction video</h2>
+            <div className="mt-3 aspect-video w-full overflow-hidden rounded-xl bg-black">
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${introVideoId}`}
+                title="Introduction video"
+                className="h-full w-full"
+                loading="lazy"
+                allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            </div>
+          </section>
+        )}
         {profile.categories?.length > 0 && (
           <section className="mt-6">
             <h2 className="text-lg font-semibold">Categories</h2>
@@ -204,6 +248,12 @@ function ProfileContent({ userType, userId }) {
                 </li>
               ))}
             </ul>
+          </section>
+        )}
+        {talent && profile.skills?.length > 0 && (
+          <section className="mt-6">
+            <h2 className="text-lg font-semibold">Skills</h2>
+            <SkillBars skills={profile.skills} />
           </section>
         )}
         {talent && profile.tags?.length > 0 && (
@@ -238,6 +288,9 @@ function ProfileContent({ userType, userId }) {
           </dl>
         )}
       </article>
+      {showEmployerJobs && profile.userType === "employer" && profile.id && (
+        <EmployerRecentJobs key={profile.id} employerId={profile.id} />
+      )}
       {viewError && (
         <p role="alert" className="mt-4 text-amber-200">
           {viewError}{" "}
@@ -256,17 +309,87 @@ function ProfileContent({ userType, userId }) {
 
 export default function UserProfileView() {
   const { userType, userId } = useParams();
+  const { user } = useAuth();
+  const actor = user && `${user.userType}:${user.id || user._id}`;
+  const token = browserSessions().find(session => session.actor === actor)?.token;
   const { pathname, search } = useLocation();
   const dashboard = pathname.startsWith("/talent-dashboard/")
     ? "/talent-dashboard"
     : "/dashboard";
-  const returnTo =
-    dashboard === "/dashboard" && userType === "talent"
-      ? `${dashboard}/talent-results${search}`
-      : dashboard === "/talent-dashboard" && userType === "employer"
-        ? `${dashboard}/following-employers`
-        : dashboard;
-  const backLabel = `Back to ${returnTo.includes("talent-results") ? "talent results" : returnTo.includes("following-employers") ? "following employers" : "dashboard"}`;
+  const params = new URLSearchParams(search);
+  // Only named origins resolve to fixed dashboard routes; never use a supplied URL.
+  const fromFollowers =
+    dashboard === "/dashboard" &&
+    userType === "talent" &&
+    params.get("from") === "followers";
+  const fromFollowing =
+    dashboard === "/dashboard" &&
+    userType === "talent" &&
+    params.get("from") === "following";
+  const followingReturn = employerFollowParams({
+    ...employerFollowState(params),
+    tab: "following",
+  });
+  const fromApplicants =
+    dashboard === "/dashboard" &&
+    userType === "talent" &&
+    params.get("from") === "applicants";
+  const applicantsReturn =
+    params.get("origin") === "applicants"
+      ? "/dashboard/applicants"
+      : "/dashboard";
+  const fromSavedCandidates =
+    dashboard === "/dashboard" &&
+    userType === "talent" &&
+    params.get("from") === "saved-candidates";
+  const jobId = params.get("jobId") || "";
+  const fromJob =
+    dashboard === "/talent-dashboard" &&
+    userType === "employer" &&
+    params.get("from") === "job" &&
+    /^[a-f\d]{24}$/i.test(jobId);
+  const messageTarget = messageRecipient(
+    new URLSearchParams({
+      recipientId: userId || "",
+      recipientType: userType || "",
+    }),
+  );
+  const fromMessages =
+    params.getAll("from").length === 1 &&
+    params.get("from") === "messages" &&
+    messageTarget.status === "valid";
+  const returnTo = fromMessages
+    ? `${dashboard}/messages?${new URLSearchParams({ recipientId: messageTarget.id, recipientType: messageTarget.type })}`
+    : fromApplicants
+      ? applicantsReturn + applicantReturnQuery(params)
+      : fromFollowing
+        ? `/dashboard/followers?${followingReturn}`
+        : fromSavedCandidates
+          ? "/dashboard/saved-candidates"
+          : fromFollowers
+            ? "/dashboard/followers"
+            : fromJob
+              ? `/talent-dashboard/job-results/details/${jobId}`
+              : dashboard === "/dashboard" && userType === "talent"
+                ? `${dashboard}/talent-results${search}`
+                : dashboard === "/talent-dashboard" && userType === "employer"
+                  ? `${dashboard}/following-employers`
+                  : dashboard;
+  const backLabel = fromMessages
+    ? "Back to messages"
+    : fromApplicants
+      ? applicantsReturn === "/dashboard/applicants"
+        ? "Back to applicants"
+        : "Back to dashboard"
+      : fromFollowing
+        ? "Back to following"
+        : fromSavedCandidates
+          ? "Back to saved candidates"
+          : fromFollowers
+            ? "Back to followers"
+            : fromJob
+              ? "Back to job details"
+              : `Back to ${returnTo.includes("talent-results") ? "talent results" : returnTo.includes("following-employers") ? "following employers" : "dashboard"}`;
   return (
     <div className="mx-auto max-w-5xl p-4 md:p-6 lg:p-8">
       <Link
@@ -278,9 +401,10 @@ export default function UserProfileView() {
         <ArrowLeft className="h-5 w-5" aria-hidden="true" />
       </Link>
       <ProfileContent
-        key={`${userType}:${userId}`}
+        key={`${actor}:${token}:${userType}:${userId}`}
         userType={userType}
         userId={userId}
+        showEmployerJobs={dashboard === "/talent-dashboard" && userType === "employer"}
       />
     </div>
   );

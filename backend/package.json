@@ -5,14 +5,19 @@
   "main": "index.js",
   "scripts": {
     "start": "node src/server.js",
+    "start:bundle": "node dist/server.js",
     "dev": "nodemon src/server.js",
-    "build": "echo 'No build needed'",
+    "build": "node scripts/check-package.js",
+    "build:bundle": "esbuild src/server.js --bundle --platform=node --format=esm --packages=external --outfile=dist/server.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
+  "engines": {
+    "node": ">=22.13.0 <23 || >=24"
+  },
   "dependencies": {
     "@sendgrid/mail": "^8.1.6",
     "bcrypt": "^6.0.0",
@@ -22,13 +27,17 @@
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.1",
     "express-validator": "^7.3.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
+    "mammoth": "1.13.0",
     "mongoose": "^8.19.2",
     "morgan": "^1.10.1",
     "multer": "^2.3.0",
     "nodemailer": "^8.0.4",
+    "pdfjs-dist": "6.5.438",
+    "sharp": "^0.35.5",
     "stripe": "^22.6.2"
   },
   "devDependencies": {

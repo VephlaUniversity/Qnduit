@@ -1,0 +1,75 @@
+/* Solid page overrides only. Existing card/project surfaces keep their colours
+   and reset the inherited foreground context for nested case-study content. */
+[data-portfolio-background] {
+  background-color: var(--portfolio-page-background);
+  color: var(--portfolio-ink);
+}
+[data-portfolio-background] :is([data-portfolio-surface="card"], [data-portfolio-surface="project"]) {
+  --portfolio-ink: #ffffff;
+  --portfolio-muted: #d1d5db;
+  --portfolio-border: rgb(255 255 255 / 15%);
+  --portfolio-focus: #ffffff;
+  --portfolio-track: rgb(255 255 255 / 10%);
+  --portfolio-chip-background: rgb(43 127 255 / 10%);
+  --portfolio-secondary-ink: var(--portfolio-dark-secondary-ink);
+  color: var(--portfolio-ink);
+}
+[data-portfolio-background] :is(.text-white, .text-gray-100) {
+  color: var(--portfolio-ink);
+}
+[data-portfolio-background] :is(.text-gray-300, .text-gray-400) {
+  color: var(--portfolio-muted);
+}
+[data-portfolio-background] :is([class~="border-white/10"], [class~="border-white/5"]) {
+  border-color: var(--portfolio-border);
+}
+[data-portfolio-background] [class~="bg-white/10"] {
+  background-color: var(--portfolio-track);
+}
+[data-portfolio-background] [class~="bg-blue-500/10"] {
+  background-color: var(--portfolio-chip-background);
+}
+[data-portfolio-background] a:not(.portfolio-primary-action) {
+  color: var(--portfolio-secondary-ink);
+}
+[data-portfolio-background] .portfolio-primary-action {
+  color: var(--portfolio-primary-ink);
+}
+[data-portfolio-background] :is(a, button, summary, [tabindex]):focus-visible {
+  /* Do not animate the outline through a low-contrast intermediate colour. */
+  transition-property: color, background-color, border-color, text-decoration-color, fill, stroke;
+}
+
+html:has([data-portfolio-branding="free"]) {
+  scroll-padding-top: calc(var(--portfolio-brand-bar-height, 45px) + 8px);
+}
+
+[data-portfolio-branding="free"] {
+  position: relative;
+  isolation: isolate;
+}
+
+[data-portfolio-branding="free"]::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: min(100%, 100svh);
+  content: "";
+  pointer-events: none;
+  background: url("/images/portfolio-watermark.svg") center / min(94%, 64rem) auto no-repeat;
+  opacity: 0.075;
+}
+
+[data-portfolio-branding="free"] > div > footer {
+  position: relative;
+  z-index: 2;
+}
+
+.portfolio-brand-bar {
+  position: sticky;
+  z-index: 10;
+  top: 0;
+  padding-top: env(safe-area-inset-top);
+  border-bottom: 1px solid #354765;
+  background: #151f30;
+}

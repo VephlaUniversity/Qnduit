@@ -1,3 +1,8 @@
+import TalentSelect from "../talentDashboard/TalentSelect";
+import "./authEnter.css";
+import { COUNTRIES } from "../data/countries";
+import { TALENT_OPTION_GROUPS } from "../data/talentOptions";
+import TalentOptionPicker from "../talentDashboard/TalentOptionPicker";
 import { useState } from "react";
 import { AuthHeader } from "./AuthHeader";
 import { TalentPlans } from "../TalentPlans";
@@ -13,9 +18,19 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import { toast } from "sonner";
+import ButtonSpinner from "../utils/ButtonSpinner";
+import { useBusyAction } from "../utils/useBusyAction";
+import { friendlyError } from "../utils/userMessage";
 import { API_BASE_URL } from "../utils/api";
+import { useAuth } from "../hooks/useAuth";
+import { browserSessions } from "../utils/requestSafety";
+
+const OTHER_ROLE = "__other__";
+const ROLE_GROUPS = TALENT_OPTION_GROUPS;
 
 export const TalentSignup = () => {
+  const { busy, run } = useBusyAction();
   const [currentStep, setCurrentStep] = useState(1);
   const [formData, setFormData] = useState({
     email: "",
@@ -24,9 +39,11 @@ export const TalentSignup = () => {
     password: "",
     verificationCode: "",
     role: "",
+    roleOther: "",
     experience: "",
     location: "",
     skills: [],
+    categories: [],
     resume: null,
     bio: "",
     linkedin: "",
@@ -35,6 +52,9 @@ export const TalentSignup = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState({});
   const navigate = useNavigate();
+  const { verifySignup } = useAuth();
+  const [signupOwner, setSignupOwner] = useState(null);
+  const signupSession = () => browserSessions().find(owner => signupOwner && owner.actor === signupOwner.actor && owner.token === signupOwner.token);
 
   const handleInputChange = (field, value) => {
     setFormData({ ...formData, [field]: value });
@@ -77,67 +97,49 @@ export const TalentSignup = () => {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handlePlanSelection = async (planType) => {
-    const authToken = localStorage.getItem("authToken");
+  const handlePlanSelection = async (planType, actionType) => {
+    if (!signupSession()) return toast.error("Please sign in again before continuing.");
+    if (actionType === "payLater") {
+      navigate("/talent-dashboard");
+      return;
+    }
+    const authToken = signupSession()?.token;
 
     if (!authToken) {
-      return alert("Missing authentication token");
+      toast.error("Your session has expired. Please verify your email again to continue.");
+      return;
     }
 
     try {
-      // FREE PLAN
       if (planType === "free") {
         const response = await axios.post(
           `${API_BASE_URL}/api/payments/create-checkout`,
-          {
-            plan: "free",
-          },
+          { plan: "free" },
           {
             headers: {
               Authorization: `Bearer ${authToken}`,
             },
-          }
+          },
         );
 
         if (response.data?.free) {
-          navigate("/dashboard");
+          navigate("/talent-dashboard");
           return;
         }
 
-        throw new Error(
-          response.data?.message || "Unable to select free plan"
-        );
+        throw new Error(response.data?.message || "Unable to select free plan");
       }
 
-      // PAID PLAN
-      const response = await axios.post(
-        `${API_BASE_URL}/api/payments/create-checkout`,
-        {
-          plan: planType,
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${authToken}`,
-          },
-        }
-      );
-
-      if (response.data?.checkoutUrl) {
-        window.location.href = response.data.checkoutUrl;
-        return;
-      }
-
-      throw new Error(
-        response.data?.message ||
-          "Flutterwave checkout link not received"
-      );
+      // Navigate for paid plans.
+      navigate(`/payment?plan=${encodeURIComponent(planType)}&userType=talent`);
     } catch (error) {
-      console.error("Talent payment error:", error);
+      console.error("Talent plan selection error:", error);
 
-      alert(
-        error.response?.data?.message ||
-          error.message ||
-          "Unable to process payment"
+      toast.error(
+        friendlyError(
+          error,
+          "We couldn't save your plan. Please try again.",
+        ),
       );
     }
   };
@@ -163,7 +165,12 @@ export const TalentSignup = () => {
       }
     } catch (error) {
       console.error(error);
-      alert(error.response?.data?.message || "Registration failed");
+      toast.error(
+        friendlyError(
+          error,
+          "We couldn't complete your registration. Please try again.",
+        ),
+      );
     }
   };
 
@@ -191,15 +198,13 @@ export const TalentSignup = () => {
   const handleVerifyEmail = async () => {
     if (!validateStep()) return;
     try {
-      const response = await axios.post(`${API_BASE_URL}/api/talents/verify`, {
+      const verified = await verifySignup("talent", {
         email: formData.email,
         verificationCode: formData.verificationCode,
       });
 
-      if (response.data.success) {
-        localStorage.setItem("authToken", response.data.token);
-        setCurrentStep(3);
-      }
+      setSignupOwner({ actor: `talent:${verified.user.id}`, token: verified.token });
+      setCurrentStep(3);
     } catch (error) {
       console.error(error);
       setErrors({ verificationCode: "Verification failed" });
@@ -207,11 +212,11 @@ export const TalentSignup = () => {
   };
 
   const handleProfileUpdate = async () => {
-    const talentId = localStorage.getItem("talentId");
-    const authToken = localStorage.getItem("authToken");
+    const talentId = signupOwner?.actor.split(":")[1];
+    const authToken = signupSession()?.token;
 
-    if (!talentId) return alert("Missing Talent ID");
-    if (!authToken) return alert("Missing authentication token");
+    if (!talentId) return toast.error("We couldn't find your sign-up. Please start again from step 1.");
+    if (!authToken) return toast.error("Your session has expired. Please verify your email again to continue.");
 
     try {
       // Upload resume first
@@ -219,20 +224,21 @@ export const TalentSignup = () => {
         const resumeData = new FormData();
         resumeData.append("resume", formData.resume);
 
-        await axios.post(
-          `${API_BASE_URL}/api/talents/resume`,
-          resumeData,
-          {
-            headers: {
-              Authorization: `Bearer ${authToken}`,
-            },
-          }
-        );
+        await axios.post(`${API_BASE_URL}/api/talents/resume`, resumeData, {
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+          },
+        });
       }
 
       // Update the rest of the profile
       const profileData = {
-        jobTitle: formData.role,
+        jobTitle:
+          formData.role === OTHER_ROLE
+            ? formData.roleOther.trim()
+            : formData.role,
+        categories: formData.categories,
+        tags: formData.skills,
         experienceTime: formData.experience,
         location: formData.location,
         aboutMe: formData.bio,
@@ -248,7 +254,7 @@ export const TalentSignup = () => {
           headers: {
             Authorization: `Bearer ${authToken}`,
           },
-        }
+        },
       );
 
       if (response.data.success) {
@@ -258,20 +264,22 @@ export const TalentSignup = () => {
       console.error("Profile update error:", error);
       console.error("Response:", error.response?.data);
 
-      alert(
-        error.response?.data?.message ||
-          "Profile update failed"
+      toast.error(
+        friendlyError(
+          error,
+          "We couldn't update your profile. Please try again.",
+        ),
       );
     }
   };
 
   return (
-    <div className="min-h-screen  bg-gradient-to-b from-[rgba(6,67,167,0.20)] via-[rgba(59,130,246,0.20)] to-[#0E0E10] relative overflow-hidden">
+    <div className="min-h-screen  bg-gradient-to-b from-[rgba(6,67,167,0.20)] via-[rgba(59,130,246,0.20)] to-[#0E0E10] relative overflow-x-clip">
       <AuthHeader />
       {currentStep > 1 && (
         <button
           onClick={prevStep}
-          className="absolute top-30 left-6 text-white hover:text-blue-400 flex items-center gap-2 transition-colors"
+          className="auth-enter-back absolute top-30 left-6 text-white hover:text-blue-400 flex items-center gap-2 transition-colors"
         >
           <ArrowLeft className="w-5 h-5" />
           <span>Previous Page</span>
@@ -280,7 +288,7 @@ export const TalentSignup = () => {
 
       <div className="container mx-auto min-h-[calc(100vh-80px)] py-8 px-4">
         {currentStep === 1 && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <User className="w-8 h-8 text-blue-600" />
@@ -407,17 +415,27 @@ export const TalentSignup = () => {
               </div>
 
               <button
-                onClick={handleRegisterTalent}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors"
+                onClick={() => run("register", handleRegisterTalent)}
+                disabled={!!busy}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
+                {busy === "register" ? (
+                  <>
+                    <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                    Creating account…
+                  </>
+                ) : (
+                  <>
                 Create account as Talent
+                  </>
+                )}
               </button>
             </div>
           </div>
         )}
 
         {currentStep === 2 && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <Mail className="w-8 h-8 text-blue-600" />
@@ -473,16 +491,26 @@ export const TalentSignup = () => {
             )}
 
             <button
-              onClick={handleVerifyEmail}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium transition-colors"
+              onClick={() => run("verify", handleVerifyEmail)}
+              disabled={!!busy}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
+              {busy === "verify" ? (
+                <>
+                  <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                  Verifying…
+                </>
+              ) : (
+                <>
               Verify email address
+                </>
+              )}
             </button>
           </div>
         )}
 
         {currentStep === 3 && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <Briefcase className="w-8 h-8 text-blue-600" />
@@ -498,106 +526,119 @@ export const TalentSignup = () => {
             <div className="space-y-5">
               <div>
                 <label className="text-sm text-gray-400 block mb-2">Role</label>
-                <select
+                <TalentSelect
                   value={formData.role}
                   onChange={(e) => handleInputChange("role", e.target.value)}
-                  className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg px-4 focus:outline-none focus:border-blue-600"
+                  className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg focus:outline-none focus:border-blue-600"
                 >
-                  <option value="" className="bg-[#1a2942]">
-                    Product Designer
+                  <option value="" disabled className="bg-[#1a2942]">
+                    Select your role
                   </option>
-                  <option value="product-designer" className="bg-[#1a2942]">
-                    Product Designer
+                  {ROLE_GROUPS.map((group) => (
+                    <optgroup
+                      key={group.label}
+                      label={group.label}
+                      className="bg-[#1a2942]"
+                    >
+                      {group.roles.map((role) => (
+                        <option
+                          key={role.value}
+                          value={role.value}
+                          className="bg-[#1a2942]"
+                        >
+                          {role.value}
+                          {role.aliases.length
+                            ? ` (${role.aliases.join(", ")})`
+                            : ""}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                  <option value={OTHER_ROLE} className="bg-[#1a2942]">
+                    Other (type your own)
                   </option>
-                  <option value="ui-designer" className="bg-[#1a2942]">
-                    UI Designer
-                  </option>
-                  <option value="ux-designer" className="bg-[#1a2942]">
-                    UX Designer
-                  </option>
-                  <option value="developer" className="bg-[#1a2942]">
-                    Developer
-                  </option>
-                </select>
+                </TalentSelect>
+                {formData.role === OTHER_ROLE && (
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={formData.roleOther}
+                    onChange={(e) =>
+                      handleInputChange("roleOther", e.target.value)
+                    }
+                    placeholder="e.g. Podcast Producer, Welder, Legal Assistant"
+                    className="mt-3 w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg px-4 focus:outline-none focus:border-blue-600"
+                  />
+                )}
               </div>
 
               <div>
                 <label className="text-sm text-gray-400 block mb-2">
                   Experience
                 </label>
-                <select
+                <TalentSelect
                   value={formData.experience}
                   onChange={(e) =>
                     handleInputChange("experience", e.target.value)
                   }
-                  className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg px-4 focus:outline-none focus:border-blue-600"
+                  className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg focus:outline-none focus:border-blue-600"
                 >
-                  <option value="" className="bg-[#1a2942]">
-                    Beginner (0-1) years
+                  <option value="" disabled className="bg-[#1a2942]">
+                    Select your experience
                   </option>
-                  <option value="0-1" className="bg-[#1a2942]">
-                    Beginner (0-1) years
+                  <option value="Less than 1 Year" className="bg-[#1a2942]">
+                    Less than 1 year
                   </option>
-                  <option value="2-5" className="bg-[#1a2942]">
-                    Intermediate (2-5) years
+                  <option value="1-3 Years" className="bg-[#1a2942]">
+                    1-3 years
                   </option>
-                  <option value="5+" className="bg-[#1a2942]">
-                    Expert (5+) years
+                  <option value="3-5 Years" className="bg-[#1a2942]">
+                    3-5 years
                   </option>
-                </select>
+                  <option value="5 Years+" className="bg-[#1a2942]">
+                    5+ years
+                  </option>
+                </TalentSelect>
               </div>
 
               <div>
                 <label className="text-sm text-gray-400 block mb-2">
                   Location
                 </label>
-                <select
+                <TalentSelect
                   value={formData.location}
                   onChange={(e) =>
                     handleInputChange("location", e.target.value)
                   }
-                  className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg px-4 focus:outline-none focus:border-blue-600"
+                  className="w-full bg-transparent border border-gray-700 text-white h-12 rounded-lg focus:outline-none focus:border-blue-600"
                 >
-                  <option value="" className="bg-[#1a2942]">
-                    United Kingdom
+                  <option value="" disabled className="bg-[#1a2942]">
+                    Select your location
                   </option>
-                  <option value="uk" className="bg-[#1a2942]">
-                    United Kingdom
-                  </option>
-                  <option value="us" className="bg-[#1a2942]">
-                    United States
-                  </option>
-                  <option value="ca" className="bg-[#1a2942]">
-                    Canada
-                  </option>
-                </select>
+                  {COUNTRIES.map((country) => (
+                    <option
+                      key={country}
+                      value={country}
+                      className="bg-[#1a2942]"
+                    >
+                      {country}
+                    </option>
+                  ))}
+                </TalentSelect>
               </div>
 
-              <div>
-                <label className="text-sm text-gray-400 block mb-2">
-                  Add Skills
-                </label>
-                <input
-                  type="text"
-                  placeholder="Search Skills here"
-                  className="w-full bg-transparent border border-gray-700 text-white placeholder:text-gray-600 focus:border-blue-600 h-12 rounded-lg transition-colors px-4 focus:outline-none"
-                />
-                <div className="flex flex-wrap gap-2 mt-3">
-                  {[
-                    "UI/UX Design",
-                    "Prototyping",
-                    "Wireframing",
-                    "UI Design",
-                  ].map((skill) => (
-                    <span
-                      key={skill}
-                      className="px-4 py-1.5 bg-blue-600/20 border border-blue-600 text-white text-sm rounded-full"
-                    >
-                      {skill}
-                    </span>
-                  ))}
-                </div>
-              </div>
+              <TalentOptionPicker
+                label="Categories"
+                kind="categories"
+                value={formData.categories}
+                onChange={(value) => handleInputChange("categories", value)}
+              />
+              <TalentOptionPicker
+                label="Skills"
+                kind="skills"
+                value={formData.skills}
+                onChange={(value) => handleInputChange("skills", value)}
+              />
 
               <button
                 onClick={nextStep}
@@ -610,7 +651,7 @@ export const TalentSignup = () => {
         )}
 
         {currentStep === 4 && (
-          <div className="w-full max-w-md mx-auto">
+          <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <Building2 className="w-8 h-8 text-blue-600" />
@@ -688,17 +729,27 @@ export const TalentSignup = () => {
               </div>
 
               <button
-                onClick={handleProfileUpdate}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors"
+                onClick={() => run("profile", handleProfileUpdate)}
+                disabled={!!busy}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-lg py-3 h-12 font-medium mt-6 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
+                {busy === "profile" ? (
+                  <>
+                    <ButtonSpinner className="mr-2 inline-block align-[-2px]" />
+                    Creating account…
+                  </>
+                ) : (
+                  <>
                 Create account as Talent
+                  </>
+                )}
               </button>
             </div>
           </div>
         )}
 
         {currentStep === 5 && (
-          <div className="w-full max-w-4xl mx-auto">
+          <div className="auth-enter w-full max-w-4xl mx-auto">
             <div className="flex justify-center mb-6">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <DollarSign className="w-8 h-8 text-blue-600" />

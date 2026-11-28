@@ -14,7 +14,7 @@ const getPagination = (req) => {
   return { page, limit, skip: (page - 1) * limit };
 };
 
-const getAccountName = (user) =>
+export const getAccountName = (user) =>
   user.fullName ||
   user.name ||
   [user.firstName, user.lastName].filter(Boolean).join(" ") ||
@@ -23,11 +23,17 @@ const getAccountName = (user) =>
   user.email ||
   "User";
 
-const formatTicket = (ticket) => {
+export const formatTicket = (ticket) => {
   const item = ticket.toObject ? ticket.toObject() : ticket;
 
   return {
     ...item,
+    replies: (item.replies || []).map(saved => {
+      const reply = { ...saved };
+      delete reply.requestKey;
+      if (reply.attachments) reply.attachments = reply.attachments.map(file => ({ id: file.id, name: file.name, mime: file.mime, size: file.size }));
+      return reply;
+    }),
     id: String(item._id),
     subject: item.category,
     fullSubject: `${item.category} - ${item.title}`,
@@ -35,6 +41,7 @@ const formatTicket = (ticket) => {
       day: "numeric",
       month: "short",
       year: "numeric",
+      timeZone: "Africa/Lagos",
     }),
   };
 };
@@ -52,7 +59,7 @@ export const createTicket = async (req, res) => {
       });
     }
 
-    if (!category?.trim() || !title?.trim() || !message?.trim()) {
+    if (![category, title, message].every(value => typeof value === "string" && value.trim())) {
       return res.status(400).json({
         success: false,
         message: "Category, subject, and message are required.",
@@ -83,6 +90,7 @@ export const createTicket = async (req, res) => {
     }
 
     const ticket = await SupportTicket.create({
+      ownerId: req.user._id,
       name: getAccountName(req.user),
       email,
       userType,
@@ -118,11 +126,11 @@ export const getMyTickets = async (req, res) => {
       });
     }
 
-    const filter = { email };
+    const filter = { ownerId: req.user._id, userType: req.user.role };
 
     const [tickets, total] = await Promise.all([
       SupportTicket.find(filter)
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .lean(),
@@ -193,7 +201,7 @@ export const getAllTickets = async (req, res) => {
 
     const [tickets, total] = await Promise.all([
       SupportTicket.find(filter)
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .lean(),
@@ -243,7 +251,7 @@ export const updateTicketStatus = async (req, res) => {
       ticketId,
       { $set: { status } },
       { new: true, runValidators: true }
-    );
+    ).lean();
 
     if (!ticket) {
       return res.status(404).json({
@@ -270,7 +278,7 @@ export const updateTicketStatus = async (req, res) => {
 export const replyToTicket = async (req, res) => {
   try {
     const { ticketId } = req.params;
-    const message = String(req.body.message || "").trim();
+    const message = typeof req.body.message === "string" ? req.body.message.trim() : "";
 
     if (!mongoose.isValidObjectId(ticketId)) {
       return res.status(400).json({
@@ -286,24 +294,22 @@ export const replyToTicket = async (req, res) => {
       });
     }
 
-    const ticket = await SupportTicket.findById(ticketId);
+    // Atomic append preserves concurrent owner/Admin replies and status updates.
+    const ticket = await SupportTicket.findByIdAndUpdate(ticketId, {
+      $push: { replies: {
+        message,
+        adminId: req.user._id,
+        adminName: getAccountName(req.user),
+        authorId: req.user._id,
+        authorRole: "admin",
+        authorName: getAccountName(req.user),
+        createdAt: new Date(),
+      } },
+    }, { new: true, runValidators: true }).lean();
 
     if (!ticket) {
-      return res.status(404).json({
-        success: false,
-        message: "Support ticket not found.",
-      });
+      return res.status(404).json({ success: false, message: "Support ticket not found." });
     }
-
-    ticket.replies.push({
-      message,
-      adminId: req.user._id,
-      adminName: getAccountName(req.user),
-    });
-
-    // Match the existing UI's behavior after sending a response.
-    ticket.status = "Resolved";
-    await ticket.save();
 
     return res.json({
       success: true,
@@ -350,5 +356,21 @@ export const deleteTicket = async (req, res) => {
       success: false,
       message: "Failed to delete support ticket.",
     });
+  }
+};
+
+// Owner replies append atomically and never resolve/reopen a ticket implicitly.
+export const replyToOwnTicket = async (req, res) => {
+  const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  if (!mongoose.isValidObjectId(req.params.ticketId)) return res.status(400).json({ success: false, message: "Invalid ticket ID." });
+  if (!message || message.length > 10000) return res.status(400).json({ success: false, message: "A reply of 1 to 10,000 characters is required." });
+  try {
+    const ticket = await SupportTicket.findOneAndUpdate({ _id: req.params.ticketId, ownerId: req.user._id, userType: req.user.role }, {
+      $push: { replies: { message, authorId: req.user._id, authorRole: req.user.role, authorName: getAccountName(req.user), createdAt: new Date() } },
+    }, { new: true, runValidators: true }).lean();
+    if (!ticket) return res.status(404).json({ success: false, message: "Support ticket not found." });
+    return res.json({ success: true, data: formatTicket(ticket) });
+  } catch {
+    return res.status(500).json({ success: false, message: "Unable to save your reply." });
   }
 };

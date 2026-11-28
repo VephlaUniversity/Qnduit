@@ -125,3 +125,51 @@ body {
     @apply bg-background text-foreground;
   }
 }
+
+/* Thin, quiet scrollbar for panels, drawers, dropdowns and wide tables.
+   Add the "thin-scroll" class next to overflow-y-auto / overflow-x-auto. */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.thin-scroll:hover {
+  scrollbar-color: rgba(148, 163, 184, 0.6) transparent;
+}
+/* Older Chromium/Safari */
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.6);
+}
+
+/* Default for every scrolling area (page, tables, dialogs, tab bars, text boxes),
+   so no screen falls back to the browser's thick scrollbar. Classes such as
+   "thin-scroll" and the dashboard sidebar style are more specific and still win. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+/* Older Chromium/Safari */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.6);
+}
