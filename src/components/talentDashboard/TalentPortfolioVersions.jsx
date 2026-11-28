@@ -313,6 +313,7 @@ export default function TalentPortfolioVersions() {
     experience: 0,
     education: 0,
   });
+  const [mainPortfolioOpen, setMainPortfolioOpen] = useState(false);
 
   const options = useMemo(
     () => ({
@@ -829,69 +830,84 @@ export default function TalentPortfolioVersions() {
 
         {/* MAIN PORTFOLIO SELECTION */}
 
-        <section className="space-y-5 rounded-xl border border-white/10 bg-[#1A1A1E] p-5 md:p-6">
-          <div>
-            <div className="flex items-center gap-2">
-              <Globe className="h-5 w-5 text-blue-400" />
-              <h2 className="text-xl font-semibold text-white">
-                Main Portfolio
-              </h2>
+        <section className="rounded-xl border border-white/10 bg-[#1A1A1E] p-5 md:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                <div className="flex items-center gap-2">
+                    <Globe className="h-5 w-5 text-blue-400" />
+                    <h2 className="text-xl font-semibold text-white">
+                    Main Portfolio
+                    </h2>
+                </div>
+
+                <p className="mt-2 text-sm leading-6 text-gray-400">
+                    Select the projects displayed on your original public profile.
+                    These projects remain independent from your targeted versions.
+                </p>
+                </div>
+
+                <button
+                type="button"
+                onClick={() => setMainPortfolioOpen(previous => !previous)}
+                aria-expanded={mainPortfolioOpen}
+                className={actionClass}
+                >
+                {mainPortfolioOpen ? "Close main portfolio editor" : "Edit main portfolio"}
+                </button>
             </div>
 
-            <p className="mt-2 text-sm leading-6 text-gray-400">
-              Select the projects displayed on your original public profile.
-              These projects remain independent from your targeted versions.
-            </p>
+            {mainPortfolioOpen && (
+                <div className="mt-6 space-y-5 border-t border-white/10 pt-5">
+                {!mainConfigured && (
+                    <p className="text-xs text-blue-300">
+                    Your existing public display remains unchanged until you save
+                    this selection. All available projects are selected initially.
+                    </p>
+                )}
 
-            {!mainConfigured && (
-              <p className="mt-2 text-xs text-blue-300">
-                Your existing public display remains unchanged until you save this selection.
-                All available projects are selected initially.
-              </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm text-gray-300">
+                    {mainSelectedProjects.length} of 20 projects selected
+                    </p>
+                    <span className="text-xs text-gray-500">
+                    New projects must be selected explicitly.
+                    </span>
+                </div>
+
+                <SelectedProjects
+                    selected={mainSelectedProjects}
+                    items={catalog.projects}
+                    onRemove={index =>
+                    setMainSelectedProjects(previous =>
+                        previous.filter((_, i) => i !== index)
+                    )
+                    }
+                    onMove={moveMainProject}
+                />
+
+                <SelectionGroup
+                    title="Projects"
+                    description="Choose the saved projects that should appear on your main profile."
+                    items={catalog.projects}
+                    selected={mainSelectedProjects}
+                    onToggle={toggleMainProject}
+                />
+
+                <div className="flex flex-wrap items-center gap-3 border-t border-white/10 pt-5">
+                    <button
+                    type="button"
+                    onClick={saveMainSelection}
+                    disabled={mainSaving}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
+                    >
+                    {mainSaving
+                        ? <Loader2 className="h-4 w-4 animate-spin" />
+                        : <Save className="h-4 w-4" />}
+                    Save Main Portfolio
+                    </button>
+                </div>
+                </div>
             )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-gray-300">
-              {mainSelectedProjects.length} of 20 projects selected
-            </p>
-            <span className="text-xs text-gray-500">
-              New projects must be selected explicitly.
-            </span>
-          </div>
-
-          <SelectedProjects
-            selected={mainSelectedProjects}
-            items={catalog.projects}
-            onRemove={index =>
-              setMainSelectedProjects(previous =>
-                previous.filter((_, i) => i !== index)
-              )
-            }
-            onMove={moveMainProject}
-          />
-
-          <SelectionGroup
-            title="Projects"
-            description="Choose the saved projects that should appear on your main profile."
-            items={catalog.projects}
-            selected={mainSelectedProjects}
-            onToggle={toggleMainProject}
-          />
-
-          <div className="flex flex-wrap items-center gap-3 border-t border-white/10 pt-5">
-            <button
-              type="button"
-              onClick={saveMainSelection}
-              disabled={mainSaving}
-              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
-            >
-              {mainSaving
-                ? <Loader2 className="h-4 w-4 animate-spin" />
-                : <Save className="h-4 w-4" />}
-              Save Main Portfolio
-            </button>
-          </div>
         </section>
 
         {/* TARGETED VERSIONS */}
@@ -1102,7 +1118,7 @@ export default function TalentPortfolioVersions() {
                       )}
 
                       <p className="mt-2 break-all text-xs text-gray-500">
-                        /portfolio/{user?.username || "your-username"}/{version.slug}
+                        https://qnduit.com/{user?.username || "your-username"}/{version.slug}
                       </p>
                     </div>
 

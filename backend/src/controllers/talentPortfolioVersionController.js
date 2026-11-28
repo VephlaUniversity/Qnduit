@@ -14,10 +14,9 @@ import {
   buildPortfolioProjectCatalog,
   normalizePortfolioVersionInput,
   portfolioVersionSlug,
+  resolvePortfolioVersionContent,
   validatePortfolioVersionSelections,
 } from "../utils/talentPortfolioVersions.js";
-
-import { normalizePortfolioImages } from "../utils/resumePortfolio.js";
 
 import {
   resolvePortfolioBackground,
@@ -98,8 +97,8 @@ const serializeVersion = (version, username) => {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     sharePath: row.status === "published" && username
-      ? `/portfolio/${encodeURIComponent(username)}/${encodeURIComponent(row.slug)}`
-      : null,
+        ? `/${encodeURIComponent(username)}/${encodeURIComponent(row.slug)}`
+        : null,
   };
 };
 
@@ -335,23 +334,34 @@ export const updateTalentPortfolioVersion = async (req, res, next) => {
 
     // Validate new selections against the owner's current saved projects.
     // Unchanged selections do not need to be resubmitted.
-    if (value.selectedProjects !== undefined) {
+    const selectionFields = [
+    "selectedProjects",
+    "selectedSkills",
+    "selectedExperience",
+    "selectedEducation",
+    ];
+
+    const hasSelectionUpdate = selectionFields.some(
+    field => value[field] !== undefined
+    );
+
+    if (hasSelectionUpdate) {
         const { catalog } = await loadOwnerProjectState(req.user._id);
 
         const selectionError = validatePortfolioVersionSelections(
-        {
+            {
             ...version.toObject(),
             ...value,
-        },
-        catalog
+            },
+            catalog
         );
 
         if (selectionError) {
-        return res.status(409).json({
+            return res.status(409).json({
             success: false,
             code: "PORTFOLIO_PROJECT_SELECTION_STALE",
             message: selectionError,
-        });
+            });
         }
     }
 
@@ -613,73 +623,23 @@ export const getPublicTalentPortfolioVersion = async (req, res, next) => {
       .select(PUBLIC_RESUME_FIELDS)
       .lean();
 
-    const talentRows = Array.isArray(talent.portfolio)
-      ? talent.portfolio
-      : [];
-
-    const resumeRows = normalizePortfolioImages(
-      resume?.portfolioImages || [],
-      talent._id
-    );
-
-    const selectedTalentRows = [];
-    const selectedResumeRows = [];
-    const publicProjectKeys = [];
-    const identityByRow = new WeakMap();
-
-    for (const reference of version.selectedProjects || []) {
-      const sourceRows = reference.source === "talent"
-        ? talentRows
-        : reference.source === "resume"
-          ? resumeRows
-          : [];
-
-      const matches = sourceRows.filter(row => {
-        if (!row || typeof row !== "object") return false;
-
-        if (reference.identityType === "portfolioItemId") {
-          return reference.source === "talent" &&
-            row.portfolioItemId === reference.projectId;
-        }
-
-        if (reference.identityType === "subdocumentId") {
-          return String(row._id || "") === reference.projectId;
-        }
-
-        return false;
-      });
-
-      if (matches.length !== 1) continue;
-
-      const row = matches[0];
-      const identity = `${reference.identityType}:${reference.projectId}`;
-
-      identityByRow.set(row, identity);
-
-      if (reference.source === "talent") {
-        selectedTalentRows.push(row);
-      } else {
-        selectedResumeRows.push(row);
-      }
-
-      publicProjectKeys.push(`${reference.source}:${identity}`);
-    }
-
-    const versionTalent = {
-      ...talent,
-      portfolio: selectedTalentRows,
-    };
-
-    const versionResume = {
-      ...(resume || {}),
-      portfolioImages: selectedResumeRows,
-    };
+    // Resolve only the content explicitly selected for this version.
+    // Empty selection arrays intentionally produce empty sections.
+    const resolvedContent = resolvePortfolioVersionContent({
+      talent,
+      resume,
+      ownerId: talent._id,
+      selectedProjects: version.selectedProjects || [],
+      selectedSkills: version.selectedSkills || [],
+      selectedExperience: version.selectedExperience || [],
+      selectedEducation: version.selectedEducation || [],
+    });
 
     const subscriptionStatus = publication.subscriptionStatus;
 
     const publicTalent = publicTalentProfileDto(
-      versionTalent,
-      versionResume,
+      resolvedContent.talent,
+      resolvedContent.resume,
       {
         subscriptionStatus,
         theme: resolvePortfolioTheme(
@@ -708,7 +668,8 @@ export const getPublicTalentPortfolioVersion = async (req, res, next) => {
         analyticsKey: analyticsProjectKey,
 
         projectKey: (source, row) =>
-          identityByRow.get(row) || `unavailable:${source}`,
+          resolvedContent.projectKeyByRow.get(row) ||
+          `unavailable:${source}`,
       }
     );
 
@@ -720,7 +681,7 @@ export const getPublicTalentPortfolioVersion = async (req, res, next) => {
           title: version.title,
           targetRole: version.targetRole,
           introduction: version.introduction,
-          projectKeys: publicProjectKeys,
+          projectKeys: resolvedContent.projectKeys,
         },
         analyticsPolicy: publicAnalyticsPolicy(),
         requiresQnduitBranding:

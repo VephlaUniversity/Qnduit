@@ -79,6 +79,7 @@ const AppContent = () => {
   const location = useLocation();
 
   const publicTalentProfileRegex = /^\/[^/]+\/?$/;
+  const publicTalentPortfolioVersionRegex = /^\/([^/]+)\/[^/]+\/?$/;
 
   const reservedRoutes = new Set([
     "/talents",
@@ -106,11 +107,29 @@ const AppContent = () => {
     "/talent-dashboard",
   ]);
 
+  const reservedVersionPrefixes = new Set([
+    "/blog",
+    "/jobs",
+    "/payment",
+    "/dashboard",
+    "/talent-dashboard",
+    "/admin-dashboard",
+    "/employer",
+  ]);
+
+  const versionMatch = location.pathname.match(
+    publicTalentPortfolioVersionRegex
+  );
+
+  const isPublicTalentPortfolioVersion =
+    Boolean(versionMatch) &&
+    !reservedVersionPrefixes.has(`/${versionMatch[1]}`);
+
   const isPublicTalentProfile =
     (publicTalentProfileRegex.test(location.pathname) &&
-    !reservedRoutes.has(location.pathname)) ||
+      !reservedRoutes.has(location.pathname)) ||
     /^\/[^/]+\/cv\/[^/]+\/?$/.test(location.pathname) ||
-    /^\/portfolio\/[^/]+\/[^/]+\/?$/.test(location.pathname);
+    isPublicTalentPortfolioVersion;
 
   const isAuthPage = location.pathname.startsWith("/external-apply/") ||
     [
