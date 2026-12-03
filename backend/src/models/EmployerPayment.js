@@ -11,9 +11,14 @@ const employerPaymentSchema = new mongoose.Schema(
 
     provider: {
       type: String,
-      enum: ["flutterwave"],
+      enum: ["flutterwave", "bachs"],
       default: "flutterwave",
       required: true,
+    },
+
+    providerCheckoutId: {
+      type: String,
+      trim: true,
     },
 
     txRef: {

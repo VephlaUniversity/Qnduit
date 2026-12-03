@@ -67,60 +67,275 @@ async function serialized(role, accountId, work, { allowMissingAccount = false }
 export const withSubscriptionLifecycleTransaction = serialized;
 export const subscriptionActivationFingerprint = fingerprint;
 
-export async function initiateSubscriptionCheckout({ role, accountId, plan, txRef, amount, currency, paymentPlanId }) {
+
+export async function initiateSubscriptionCheckout({
+  role,
+  accountId,
+  plan,
+  txRef,
+  amount,
+  currency,
+  provider = "flutterwave",
+  paymentPlanId,
+  providerProductId,
+}) {
   target(role, accountId);
+
+  // Validate provider-specific checkout configuration.
+  const validProvider =
+    provider === "flutterwave" || provider === "bachs";
+
+  const validProviderConfiguration =
+    provider === "flutterwave"
+      ? Number.isSafeInteger(paymentPlanId) && paymentPlanId > 0
+      : provider === "bachs"
+        ? typeof providerProductId === "string" &&
+          providerProductId.trim().length > 0 &&
+          providerProductId.trim().length <= 200
+        : false;
+
+  if (
+    !validProvider ||
+    !validProviderConfiguration ||
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    !/^[A-Z]{3}$/.test(currency || "")
+  ) {
+    throw failure(
+      503,
+      "SUBSCRIPTION_CHECKOUT_CONFIGURATION",
+      "Payment configuration is unavailable."
+    );
+  }
+
   // Observe permission before waiting for the writer lock. A checkout already
   // in flight when cancellation commits must not become a post-cancel checkout.
-  const observed = generation(await Lifecycle.findById(key(role, accountId)).select("generation").lean());
-  return serialized(role, accountId, async ({ Account, Subscription, Payment, account, state, session, plans }) => {
-    if (generation(state) !== observed) throw failure(409, "SUBSCRIPTION_CHECKOUT_STALE", "Subscription state changed. Start a new checkout deliberately.");
-    if (account.accountStatus !== "active" || !account.isVerified) throw failure(403, "SUBSCRIPTION_CHECKOUT_DENIED", "An active account with confirmed email is required.");
-    if (!plans.includes(plan)) throw failure(400, "SUBSCRIPTION_PLAN_INVALID", "Invalid subscription plan.");
-    const current = await Subscription.findOne({ [role]: accountId, status: { $in: role === "talent" ? ["active", "past_due"] : ["active"] } }).session(session);
-    if (current) throw failure(409, "SUBSCRIPTION_ALREADY_ACTIVE", "You already have an active subscription.");
-    if (state.pendingPayment && await Payment.exists({
-      _id: state.pendingPayment, status: "pending", "metadata.discountCheckoutAttemptId": { $exists: true },
-    }).session(session)) {
-      throw failure(409, "SUBSCRIPTION_DISCOUNT_CHECKOUT_PENDING", "Resume your existing discounted checkout before starting another payment.");
+  const observed = generation(
+    await Lifecycle.findById(key(role, accountId))
+      .select("generation")
+      .lean()
+  );
+
+  return serialized(
+    role,
+    accountId,
+    async ({
+      Account,
+      Subscription,
+      Payment,
+      account,
+      state,
+      session,
+      plans,
+    }) => {
+      if (generation(state) !== observed) {
+        throw failure(
+          409,
+          "SUBSCRIPTION_CHECKOUT_STALE",
+          "Subscription state changed. Start a new checkout deliberately."
+        );
+      }
+
+      if (
+        account.accountStatus !== "active" ||
+        !account.isVerified
+      ) {
+        throw failure(
+          403,
+          "SUBSCRIPTION_CHECKOUT_DENIED",
+          "An active account with confirmed email is required."
+        );
+      }
+
+      if (!plans.includes(plan)) {
+        throw failure(
+          400,
+          "SUBSCRIPTION_PLAN_INVALID",
+          "Invalid subscription plan."
+        );
+      }
+
+      const current = await Subscription.findOne({
+        [role]: accountId,
+        status: {
+          $in: role === "talent"
+            ? ["active", "past_due"]
+            : ["active"],
+        },
+      }).session(session);
+
+      if (current) {
+        throw failure(
+          409,
+          "SUBSCRIPTION_ALREADY_ACTIVE",
+          "You already have an active subscription."
+        );
+      }
+
+      if (
+        state.pendingPayment &&
+        await Payment.exists({
+          _id: state.pendingPayment,
+          status: "pending",
+          "metadata.discountCheckoutAttemptId": {
+            $exists: true,
+          },
+        }).session(session)
+      ) {
+        throw failure(
+          409,
+          "SUBSCRIPTION_DISCOUNT_CHECKOUT_PENDING",
+          "Resume your existing discounted checkout before starting another payment."
+        );
+      }
+
+      const nextGeneration = generation(state) + 1;
+
+      const providerMetadata =
+        provider === "flutterwave"
+          ? { paymentPlanId }
+          : { providerProductId: providerProductId.trim() };
+
+      const [payment] = await Payment.create(
+        [
+          {
+            [role]: accountId,
+            provider,
+            txRef,
+            amount,
+            currency,
+            plan,
+            type: "subscription",
+            status: "pending",
+            activationGeneration: nextGeneration,
+            metadata: {
+              [role + "Id"]: String(accountId),
+              plan,
+              ...providerMetadata,
+            },
+          },
+        ],
+        { session }
+      );
+
+      await Lifecycle.updateOne(
+        { _id: state._id },
+        {
+          $set: {
+            generation: nextGeneration,
+            pendingPayment: payment._id,
+          },
+        },
+        { session }
+      );
+
+      await Account.updateOne(
+        { _id: accountId },
+        {
+          $set: {
+            selectedPlan: plan,
+            paymentStatus: "pending",
+          },
+        },
+        { session }
+      );
+
+      return {
+        paymentId: String(payment._id),
+        generation: nextGeneration,
+        provider,
+      };
     }
-    if (!Number.isSafeInteger(paymentPlanId) || paymentPlanId <= 0 || !Number.isFinite(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(currency)) throw failure(503, "SUBSCRIPTION_CHECKOUT_CONFIGURATION", "Payment configuration is unavailable.");
-    const nextGeneration = generation(state) + 1;
-    const [payment] = await Payment.create([{ [role]: accountId, provider: "flutterwave", txRef, amount, currency, plan,
-      type: "subscription", status: "pending", activationGeneration: nextGeneration,
-      metadata: { [role + "Id"]: String(accountId), plan, paymentPlanId } }], { session });
-    await Lifecycle.updateOne({ _id: state._id }, { $set: { generation: nextGeneration, pendingPayment: payment._id } }, { session });
-    await Account.updateOne({ _id: accountId }, { $set: { selectedPlan: plan, paymentStatus: "pending" } }, { session });
-    return { paymentId: String(payment._id), generation: nextGeneration };
-  });
+  );
 }
 
-// Free/pay-later selections are tracking changes, never activation permission.
-export async function selectUnpaidSubscription({ role, accountId, plan }) {
-  return serialized(role, accountId, async ({ Account, Subscription, account, session }) => {
-    if (!(role === "talent" ? plan === "free" : adapters.employer.plans.includes(plan))) throw failure(400, "SUBSCRIPTION_PLAN_INVALID", "Invalid plan.");
-    if (!account.isVerified || account.accountStatus !== "active") throw failure(403, "SUBSCRIPTION_CHECKOUT_DENIED", "An active account with confirmed email is required.");
-    if (await Subscription.exists({ [role]: accountId, status: "active" }).session(session)) throw failure(409, "SUBSCRIPTION_ALREADY_ACTIVE", "An active subscription cannot be replaced by an unpaid selection.");
-    await Account.updateOne({ _id: accountId }, { $set: { selectedPlan: plan, paymentStatus: role === "talent" ? "none" : "pending" } }, { session });
-  });
-}
 
-async function retainCharge(transaction, ownership = {}, session = null, bindUnlinked = false) {
+
+async function retainCharge(
+  transaction,
+  ownership = {},
+  session = null,
+  bindUnlinked = false
+) {
+  const provider = transaction?.provider || "flutterwave";
   const amount = Number(transaction?.amount);
-  if (!transaction?.id || transaction.status !== "successful" || typeof transaction.tx_ref !== "string" || !transaction.tx_ref
-    || !Number.isFinite(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(transaction.currency || "")) throw failure(400, "SUBSCRIPTION_PAYMENT_VERIFICATION_FAILED", "Payment verification failed.");
-  const id = `flutterwave:${transaction.id}`;
+  const transactionId = transaction?.id;
+  const txRef = transaction?.tx_ref;
+
+  if (
+    !["flutterwave", "bachs"].includes(provider) ||
+    !transactionId ||
+    typeof txRef !== "string" ||
+    !txRef ||
+    transaction.status !== "successful" ||
+    !Number.isFinite(amount) ||
+    amount <= 0 ||
+    !/^[A-Z]{3}$/.test(transaction.currency || "")
+  ) {
+    throw failure(
+      400,
+      "SUBSCRIPTION_PAYMENT_VERIFICATION_FAILED",
+      "Payment verification failed."
+    );
+  }
+
+  // Preserve legacy Flutterwave IDs and namespace Bachs transactions.
+  const id = `${provider}:${transactionId}`;
+
   const prior = await Charge.findById(id).session(session).lean();
-  if (prior && (prior.txRef !== transaction.tx_ref || prior.amount !== amount || prior.currency !== transaction.currency
-    || prior.payment && ownership.payment && String(prior.payment) !== String(ownership.payment)
-    || prior.role && ownership.role && prior.role !== ownership.role
-    || prior.account && ownership.account && String(prior.account) !== String(ownership.account))) throw failure(409, "SUBSCRIPTION_PAYMENT_CONFLICT", "Payment evidence conflicts with an existing transaction.");
+
+  if (
+    prior &&
+    (
+      prior.txRef !== txRef ||
+      prior.amount !== amount ||
+      prior.currency !== transaction.currency ||
+      prior.payment &&
+        ownership.payment &&
+        String(prior.payment) !== String(ownership.payment) ||
+      prior.role &&
+        ownership.role &&
+        prior.role !== ownership.role ||
+      prior.account &&
+        ownership.account &&
+        String(prior.account) !== String(ownership.account)
+    )
+  ) {
+    throw failure(
+      409,
+      "SUBSCRIPTION_PAYMENT_CONFLICT",
+      "Payment evidence conflicts with an existing transaction."
+    );
+  }
+
   if (bindUnlinked && prior && !prior.payment) {
-    await Charge.updateOne({ _id: id }, { $set: ownership }, { session });
+    await Charge.updateOne(
+      { _id: id },
+      { $set: ownership },
+      { session }
+    );
     return;
   }
-  await Charge.updateOne({ _id: id }, { $setOnInsert: { transactionId: String(transaction.id), txRef: transaction.tx_ref,
-    amount, currency: transaction.currency, flwRef: transaction.flw_ref, ...ownership } }, { upsert: true, session });
+
+  await Charge.updateOne(
+    { _id: id },
+    {
+      $setOnInsert: {
+        provider,
+        transactionId: String(transactionId),
+        txRef,
+        amount,
+        currency: transaction.currency,
+        ...(provider === "flutterwave" && transaction.flw_ref
+          ? { flwRef: transaction.flw_ref }
+          : {}),
+        ...ownership,
+      },
+    },
+    { upsert: true, session }
+  );
 }
+
 export const recordUnlinkedSubscriptionCharge = transaction => retainCharge(transaction, { outcome: "unlinked_requires_reconciliation" });
 
 export async function activateVerifiedSubscription({ role, paymentId, transaction }) {
@@ -132,11 +347,43 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
     const payment = await Payment.findById(paymentId).session(session);
     const amount = Number(transaction?.amount);
     const discounted = Boolean(payment.metadata?.discountCheckoutAttemptId);
-    if (!transaction?.id || transaction.status !== "successful" || transaction.tx_ref !== payment.txRef
-      || !Number.isFinite(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(transaction.currency || "")
-      || (!discounted && (transaction.currency !== payment.currency || !Number.isFinite(payment.amount) || payment.amount <= 0 || amount < payment.amount))) {
-      throw failure(400, "SUBSCRIPTION_PAYMENT_VERIFICATION_FAILED", "Payment verification failed.");
+    
+    const provider = transaction?.provider || "flutterwave";
+
+    const bachsEvidenceInvalid = payment.provider === "bachs" && (
+      provider !== "bachs" ||
+      !transaction.checkoutId ||
+      String(transaction.checkoutId) !== String(payment.providerCheckoutId) ||
+      !Array.isArray(transaction.productCart) ||
+      transaction.productCart.length !== 1 ||
+      transaction.productCart[0]?.product_id !==
+        payment.metadata?.providerProductId
+    );
+
+    if (
+      !["flutterwave", "bachs"].includes(provider) ||
+      provider !== payment.provider ||
+      !transaction?.id ||
+      transaction.status !== "successful" ||
+      transaction.tx_ref !== payment.txRef ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      !/^[A-Z]{3}$/.test(transaction.currency || "") ||
+      bachsEvidenceInvalid ||
+      (!discounted && (
+        transaction.currency !== payment.currency ||
+        !Number.isFinite(payment.amount) ||
+        payment.amount <= 0 ||
+        amount < payment.amount
+      ))
+    ) {
+      throw failure(
+        400,
+        "SUBSCRIPTION_PAYMENT_VERIFICATION_FAILED",
+        "Payment verification failed."
+      );
     }
+
     const ownership = { role, account: accountId, payment: payment._id };
     let discountReason = discounted ? discountedChargeOutcome(payment, transaction) : null;
     if (discounted && !discountReason && !["successful", "refunded"].includes(payment.status)) {
@@ -163,9 +410,31 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
     payment.status = "successful";
     payment.paidAt = payment.paidAt || now;
     payment.transactionId = String(transaction.id);
-    payment.flwRef = transaction.flw_ref;
-    payment.metadata = { ...(payment.metadata || {}), flutterwaveStatus: transaction.status,
-      paymentType: transaction.payment_type, chargedAmount: transaction.charged_amount };
+
+    if (provider === "flutterwave") {
+      payment.flwRef = transaction.flw_ref;
+
+      payment.metadata = {
+        ...(payment.metadata || {}),
+        flutterwaveStatus: transaction.status,
+        paymentType: transaction.payment_type,
+        chargedAmount: transaction.charged_amount,
+      };
+    } else {
+      payment.providerCheckoutId =
+        transaction.checkoutId || payment.providerCheckoutId;
+
+      payment.metadata = {
+        ...(payment.metadata || {}),
+        bachsCollectionStatus: transaction.status,
+
+        ...(transaction.providerCustomerId
+          ? {
+              bachsCustomerId: transaction.providerCustomerId,
+            }
+          : {}),
+      };
+    }
     const upgradeId = role === "employer" && !discounted ? payment.metadata?.upgradeRequest : null;
     const upgrade = upgradeId ? await Downgrade.findById(upgradeId).session(session) : null;
     let upgradeEvidence, upgradeStatus, sourceSelection;
@@ -183,8 +452,18 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       ["active", "unpaid", "expired", "cancelled"].includes(upgradeStatus.status) && !["successful_payment_not_linked", "subscription_pending"].includes(upgradeStatus.reason));
     let reason;
     if (upgradeId && !validUpgrade) reason = "upgrade_source_changed";
-    else if (!Number.isSafeInteger(payment.activationGeneration)) reason = "legacy_checkout_without_generation";
-    else if (!adapters[role].plans.includes(payment.plan) || !Number.isSafeInteger(payment.metadata?.paymentPlanId) || payment.metadata.paymentPlanId <= 0) reason = "invalid_checkout_evidence";
+    else if (
+      payment.provider === "flutterwave"
+        ? (!Number.isSafeInteger(payment.metadata?.paymentPlanId) ||
+          payment.metadata.paymentPlanId <= 0)
+        : payment.provider === "bachs"
+          ? (typeof payment.metadata?.providerProductId !== "string" ||
+            !payment.metadata.providerProductId.trim())
+          : true
+    ) reason = "invalid_checkout_evidence";
+    else if (!adapters[role].plans.includes(payment.plan)) {
+      reason = "invalid_checkout_evidence";
+    }
     else if (payment.type !== "subscription") reason = "not_explicit_checkout";
     else if (payment.activationGeneration !== generation(state) || String(state.pendingPayment || "") !== String(payment._id)) reason = "superseded_checkout";
     else if (account?.accountStatus !== "active" || !account.isVerified) reason = "account_unavailable";
@@ -193,7 +472,11 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
     await payment.save({ session });
     if (reason) {
       if (discounted) {
-        await Charge.updateOne({ _id: `flutterwave:${transaction.id}` }, { $set: { outcome: reason } }, { session });
+        await Charge.updateOne(
+          { _id: `${provider}:${transaction.id}` },
+          { $set: { outcome: reason } },
+          { session }
+        );
       }
       if (upgrade && upgrade.executionPolicy === "payment-upgrade-v1" && String(upgrade.account) === String(account._id) && String(upgrade.payment) === String(payment._id) && ["awaiting_payment", "failed"].includes(upgrade.status)) {
         upgrade.status = "superseded"; upgrade.outcome = "superseded"; upgrade.outcomeReason = reason; await upgrade.save({ session });
@@ -202,8 +485,64 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
     }
     const subscription = await writeSubscriptionPeriod({
       role, account, Account, Subscription, session, now, plan: payment.plan, provider: payment.provider,
-      billing: { lastTxRef: payment.txRef, lastTransactionId: payment.transactionId,
-        ...(role === "talent" ? { flutterwavePlanId: String(payment.metadata.paymentPlanId), flutterwaveCustomerEmail: account.email } : {}) },
+      billing: {
+      lastTxRef: payment.txRef,
+      lastTransactionId: payment.transactionId,
+
+      ...(provider === "flutterwave" && role === "talent"
+        ? {
+            flutterwavePlanId: String(payment.metadata.paymentPlanId),
+            flutterwaveCustomerEmail: account.email,
+          }
+        : {}),
+
+      ...(provider === "bachs"
+      ? {
+          providerProductId:
+            payment.metadata.providerProductId,
+
+          ...(payment.metadata.bachsCurrentPeriodStart &&
+            payment.metadata.bachsCurrentPeriodEnd
+            ? {
+                currentPeriodStart: new Date(
+                  payment.metadata.bachsCurrentPeriodStart
+                ),
+                currentPeriodEnd: new Date(
+                  payment.metadata.bachsCurrentPeriodEnd
+                ),
+              }
+            : {}),
+
+          providerCustomerId:
+            transaction.providerCustomerId ||
+            payment.metadata.bachsCustomerId ||
+            undefined,
+
+          providerSubscriptionId:
+            transaction.providerSubscriptionId ||
+            payment.metadata.bachsSubscriptionId ||
+            undefined,
+
+          ...(payment.metadata.bachsStatus
+            ? { providerStatus: payment.metadata.bachsStatus }
+            : {}),
+
+          ...(payment.metadata.bachsSubscriptionEventCreatedAt
+            ? {
+                providerEventCreatedAt:
+                  payment.metadata.bachsSubscriptionEventCreatedAt,
+              }
+            : {}),
+
+          ...(payment.metadata.bachsSubscriptionEventId
+            ? {
+                providerEventId:
+                  payment.metadata.bachsSubscriptionEventId,
+              }
+            : {}),
+        }
+      : {}),
+    },
     });
     await Lifecycle.updateOne({ _id: state._id }, { $set: { activePayment: payment._id, pendingPayment: null,
       ...(validUpgrade ? { generation: generation(state) + 1 } : {}) } }, { session });
@@ -223,6 +562,303 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
   }
   return result;
 }
+
+
+const bachsSubscriptionStatus = {
+  active: "active",
+  past_due: "past_due",
+  unpaid: "past_due",
+  trialing: "pending",
+  paused: "past_due",
+  canceled: "canceled",
+};
+
+const validProviderDate = value => {
+  if (!value) return null;
+
+  const date = new Date(value);
+
+  return Number.isFinite(date.getTime()) ? date : null;
+};
+
+const amountInCents = value => {
+  const amount = Number(value);
+
+  return Number.isFinite(amount) && amount > 0
+    ? Math.round(amount * 100)
+    : null;
+};
+
+const moneyInCents = value => {
+  if (
+    (typeof value !== "string" && typeof value !== "number") ||
+    String(value).trim() === ""
+  ) {
+    return null;
+  }
+
+  const amount = Number(value);
+
+  return Number.isFinite(amount) && amount >= 0
+    ? Math.round((amount + Number.EPSILON) * 100)
+    : null;
+};
+
+export async function syncBachsSubscription({
+  data,
+  eventId,
+  eventCreatedAt,
+}) {
+  const metadata = data?.metadata || {};
+
+  const role = metadata.role;
+  const accountId = String(metadata.accountId || "").toLowerCase();
+  const txRef = metadata.txRef;
+  const plan = metadata.plan;
+
+  if (
+    !Object.hasOwn(adapters, role) ||
+    !/^[a-f\d]{24}$/i.test(accountId) ||
+    typeof txRef !== "string" ||
+    !txRef ||
+    typeof plan !== "string" ||
+    typeof data?.subscription_id !== "string" ||
+    !data.subscription_id ||
+    typeof data?.customer?.customer_id !== "string" ||
+    !data.customer.customer_id ||
+    typeof data?.product_id !== "string" ||
+    !data.product_id
+  ) {
+    return {
+      synced: false,
+      reason: "invalid_subscription_identity",
+    };
+  }
+
+  const providerStatus = data.status;
+  const mappedStatus = bachsSubscriptionStatus[providerStatus];
+
+  if (!mappedStatus) {
+    return {
+      synced: false,
+      reason: "unsupported_bachs_subscription_status",
+    };
+  }
+
+  const periodStart = validProviderDate(data.current_period_start);
+  const periodEnd = validProviderDate(data.current_period_end);
+  const providerEventDate = validProviderDate(eventCreatedAt);
+
+  if (
+    !periodStart ||
+    !periodEnd ||
+    periodEnd <= periodStart ||
+    !providerEventDate
+  ) {
+    return {
+      synced: false,
+      reason: "invalid_subscription_period",
+    };
+  }
+
+  const { Payment } = adapterForRole(role);
+
+  const ownerPayment = await Payment.findOne({
+    [role]: accountId,
+    provider: "bachs",
+    txRef,
+    plan,
+  }).select("_id amount currency metadata providerCheckoutId status").lean();
+
+  if (!ownerPayment) {
+    return {
+      synced: false,
+      reason: "matching_checkout_not_found",
+    };
+  }
+
+  const expectedProductId =
+    ownerPayment.metadata?.providerProductId;
+
+  if (
+    !expectedProductId ||
+    expectedProductId !== data.product_id ||
+    data.currency !== ownerPayment.currency ||
+    amountInCents(data.amount) !== amountInCents(ownerPayment.amount)
+  ) {
+    return {
+      synced: false,
+      reason: "subscription_product_or_price_mismatch",
+    };
+  }
+
+  if (
+    data.billing_cycle?.interval !== "month" ||
+    Number(data.billing_cycle?.frequency) !== 1 ||
+    Number(data.quantity) !== 1
+  ) {
+    return {
+      synced: false,
+      reason: "unexpected_subscription_billing_cycle",
+    };
+  }
+
+  return serialized(
+    role,
+    accountId,
+    async ({
+      Account,
+      Subscription,
+      Payment,
+      account,
+      state,
+      session,
+    }) => {
+      const payment = await Payment.findById(ownerPayment._id)
+        .session(session);
+
+      if (
+        !payment ||
+        payment.provider !== "bachs" ||
+        payment.txRef !== txRef ||
+        payment.plan !== plan ||
+        payment.metadata?.providerProductId !== data.product_id
+      ) {
+        return {
+          synced: false,
+          reason: "checkout_ownership_changed",
+        };
+      }
+
+      const current = await Subscription.findOne({
+        [role]: accountId,
+      }).session(session);
+
+      const previousPaymentEventDate = validProviderDate(
+        payment.metadata?.bachsSubscriptionEventCreatedAt
+      );
+
+      if (
+        previousPaymentEventDate &&
+        previousPaymentEventDate >= providerEventDate
+      ) {
+        return {
+          synced: true,
+          replayed: true,
+          reason: "older_or_duplicate_subscription_event",
+        };
+      }
+
+      if (
+        payment.metadata?.bachsSubscriptionId &&
+        payment.metadata.bachsSubscriptionId !== data.subscription_id
+      ) {
+        return {
+          synced: false,
+          reason: "subscription_identity_conflict",
+        };
+      }
+
+      const currentPaymentMatches = Boolean(
+        current && linked(current, payment)
+      );
+
+      if (currentPaymentMatches) {
+        if (
+          current.provider !== "bachs" ||
+          (
+            current.providerSubscriptionId &&
+            current.providerSubscriptionId !== data.subscription_id
+          )
+        ) {
+          return {
+            synced: false,
+            reason: "subscription_identity_conflict",
+          };
+        }
+
+        if (
+          current.providerEventCreatedAt &&
+          current.providerEventCreatedAt >= providerEventDate
+        ) {
+          return {
+            synced: true,
+            replayed: true,
+            reason: "older_or_duplicate_subscription_event",
+          };
+        }
+      }
+
+      payment.metadata = {
+        ...(payment.metadata || {}),
+        bachsSubscriptionId: data.subscription_id,
+        bachsCustomerId: data.customer.customer_id,
+        bachsProductId: data.product_id,
+        bachsStatus: providerStatus,
+        bachsCurrentPeriodStart: periodStart,
+        bachsCurrentPeriodEnd: periodEnd,
+        bachsCancelAtPeriodEnd: Boolean(data.cancel_at_period_end),
+        bachsCanceledAt: validProviderDate(data.canceled_at),
+        bachsSubscriptionEventId: eventId,
+        bachsSubscriptionEventCreatedAt: providerEventDate,
+      };
+
+      await payment.save({ session });
+
+      if (!currentPaymentMatches) {
+        return {
+          synced: true,
+          activated: false,
+          reason: "awaiting_verified_initial_payment",
+        };
+      }
+
+      current.providerSubscriptionId = data.subscription_id;
+      current.providerCustomerId = data.customer.customer_id;
+      current.providerProductId = data.product_id;
+      current.providerStatus = providerStatus;
+      current.providerEventCreatedAt = providerEventDate;
+      current.providerEventId = eventId;
+
+      current.status = mappedStatus;
+      current.currentPeriodStart = periodStart;
+      current.currentPeriodEnd = periodEnd;
+      current.cancelAtPeriodEnd = Boolean(data.cancel_at_period_end);
+      current.canceledAt = validProviderDate(data.canceled_at);
+
+      await current.save({ session });
+
+      await Account.updateOne(
+        { _id: accountId },
+        {
+          $set: {
+            selectedPlan: mappedStatus === "canceled" ? "free" : plan,
+
+            paymentStatus: mappedStatus === "canceled"
+              ? "cancelled"
+              : mappedStatus === "active"
+                ? "active"
+                : mappedStatus === "past_due"
+                  ? "past_due"
+                  : "pending",
+
+            ...(role === "talent"
+              ? { publicProfileEnabled: mappedStatus === "active" }
+              : { planExpiresAt: periodEnd }),
+          },
+        },
+        { session }
+      );
+
+      return {
+        synced: true,
+        activated: mappedStatus === "active",
+        subscriptionId: data.subscription_id,
+      };
+    }
+  );
+}
+
 
 async function writeSubscriptionPeriod({ role, account, Account, Subscription, session, now, plan, provider, billing }) {
   const end = new Date(now);

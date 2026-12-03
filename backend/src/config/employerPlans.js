@@ -7,6 +7,7 @@ export const EMPLOYER_PLANS = {
     paymentPlanId: Number(
       process.env.FLW_EMPLOYER_BRONZE_PLAN_ID
     ),
+    bachsProductId: process.env.BACHS_EMPLOYER_BRONZE_PRODUCT_ID?.trim() || null,
   },
 
   silver: {
@@ -15,6 +16,7 @@ export const EMPLOYER_PLANS = {
     paymentPlanId: Number(
       process.env.FLW_EMPLOYER_SILVER_PLAN_ID
     ),
+    bachsProductId: process.env.BACHS_EMPLOYER_SILVER_PRODUCT_ID?.trim() || null,
   },
 
   platinum: {
@@ -23,5 +25,6 @@ export const EMPLOYER_PLANS = {
     paymentPlanId: Number(
       process.env.FLW_EMPLOYER_PLATINUM_PLAN_ID
     ),
+    bachsProductId: process.env.BACHS_EMPLOYER_PLATINUM_PRODUCT_ID?.trim() || null,
   },
 };

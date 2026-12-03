@@ -14,6 +14,13 @@ import TalentPayment from "../models/TalentPayment.js";
 import Employer from "../models/Employer.js";
 import EmployerSubscription from "../models/EmployerSubscription.js";
 import EmployerPayment from "../models/EmployerPayment.js";
+import {
+  getActiveSubscriptionPaymentProvider,
+} from "../config/paymentProvider.js";
+
+import {
+  createBachsCheckoutSession,
+} from "../utils/bachs.js";
 
 const respondLifecycleError = (error, res, next) => {
   if (typeof error.code === "string" && error.code.startsWith("SUBSCRIPTION_")) {
@@ -58,11 +65,19 @@ export const createCheckoutSession = async (
       });
     }
 
-    if (!selectedPlan.paymentPlanId) {
+    const provider = getActiveSubscriptionPaymentProvider();
+
+    if (provider === "flutterwave" && !selectedPlan.paymentPlanId) {
       return res.status(500).json({
         success: false,
-        message:
-          "Flutterwave talent payment plan is not configured",
+        message: "Flutterwave talent payment plan is not configured.",
+      });
+    }
+
+    if (provider === "bachs" && !selectedPlan.bachsProductId) {
+      return res.status(500).json({
+        success: false,
+        message: "Bachs talent product is not configured.",
       });
     }
 
@@ -110,8 +125,92 @@ export const createCheckoutSession = async (
         .randomBytes(4)
         .toString("hex")}`;
 
-    await initiateSubscriptionCheckout({ role: "talent", accountId: talent._id, plan, txRef,
-      amount: selectedPlan.amount, currency: selectedPlan.currency, paymentPlanId: selectedPlan.paymentPlanId });
+    // CREATE PENDING PAYMENT WITH THE SELECTED PROVIDER
+
+    await initiateSubscriptionCheckout({
+      role: "talent",
+      accountId: talent._id,
+      plan,
+      txRef,
+      amount: selectedPlan.amount,
+      currency: selectedPlan.currency,
+      provider,
+      ...(provider === "bachs"
+        ? { providerProductId: selectedPlan.bachsProductId }
+        : { paymentPlanId: selectedPlan.paymentPlanId }),
+    });
+
+    // BACHS CHECKOUT
+
+    if (provider === "bachs") {
+      const fullName =
+        talent.fullName ||
+        `${talent.firstName || ""} ${talent.lastName || ""}`.trim();
+
+      const checkout = await createBachsCheckoutSession(
+        {
+          product_cart: [
+            {
+              product_id: selectedPlan.bachsProductId,
+              quantity: 1,
+            },
+          ],
+
+          billing_currency: selectedPlan.currency,
+
+          payment_method_types: ["USD_CARD"],
+
+          customer: {
+            email: talent.email,
+            name: fullName,
+          },
+
+          reference: txRef,
+
+          success_url:
+            `${process.env.FRONTEND_URL}/payment/success`,
+
+          cancel_url:
+            `${process.env.FRONTEND_URL}/payment/cancelled`,
+
+          metadata: {
+            role: "talent",
+            accountId: String(talent._id),
+            plan,
+            txRef,
+          },
+        },
+        {
+          idempotencyKey: `qnduit-checkout-${txRef}`,
+        }
+      );
+
+      // SAVE THE PROVIDER CHECKOUT ID FOR RECONCILIATION
+
+      const savedCheckout = await TalentPayment.updateOne(
+        {
+          txRef,
+          provider: "bachs",
+        },
+        {
+          $set: {
+            providerCheckoutId: checkout.checkout_id,
+          },
+        }
+      );
+
+      if (savedCheckout.matchedCount !== 1) {
+        throw new Error(
+          "Bachs checkout was created, but its ID could not be linked to the talent payment."
+        );
+      }
+
+      return res.json({
+        success: true,
+        checkoutUrl: checkout.checkout_url,
+        txRef,
+      });
+    }
 
     // FLUTTERWAVE CHECKOUT
 
@@ -119,43 +218,29 @@ export const createCheckoutSession = async (
       "/payments",
       {
         tx_ref: txRef,
-
         amount: selectedPlan.amount,
-
         currency: selectedPlan.currency,
-
-        payment_plan:
-          selectedPlan.paymentPlanId,
+        payment_plan: selectedPlan.paymentPlanId,
 
         redirect_url:
-          `${process.env.BACKEND_URL}` +
-          `/api/payments/callback`,
+          `${process.env.BACKEND_URL}/api/payments/callback`,
 
         customer: {
           email: talent.email,
-
           name:
             talent.fullName ||
-            `${talent.firstName || ""} ${
-              talent.lastName || ""
-            }`.trim(),
-
-          phonenumber:
-            talent.phone || undefined,
+            `${talent.firstName || ""} ${talent.lastName || ""}`.trim(),
+          phonenumber: talent.phone || undefined,
         },
 
         customizations: {
           title: "Qnduit Talent Plan",
-          description:
-            "Qnduit Public Talent Plan",
+          description: "Qnduit Public Talent Plan",
         },
 
         meta: {
-          talentId:
-            talent._id.toString(),
-
+          talentId: talent._id.toString(),
           plan,
-
           txRef,
         },
 
@@ -168,13 +253,12 @@ export const createCheckoutSession = async (
 
     return res.json({
       success: true,
-      checkoutUrl:
-        response.data?.data?.link,
+      checkoutUrl: response.data?.data?.link,
       txRef,
     });
   } catch (error) {
     console.error(
-      "Flutterwave talent checkout error:",
+      "TALENT checkout initialization error:",
       error.response?.data ||
         error.message
     );
@@ -202,10 +286,10 @@ export const talentFlutterwaveCallback = async (
       );
     }
 
-    const payment =
-      await TalentPayment.findOne({
-        txRef: tx_ref,
-      });
+    const payment = await TalentPayment.findOne({
+      txRef: tx_ref,
+      provider: "flutterwave",
+    });
 
     if (!payment) {
       return res.redirect(
@@ -307,10 +391,19 @@ export const createEmployerCheckoutSession = async (
       });
     }
 
-    if (!selectedPlan.paymentPlanId) {
+    const provider = getActiveSubscriptionPaymentProvider();
+
+    if (provider === "flutterwave" && !selectedPlan.paymentPlanId) {
       return res.status(500).json({
         success: false,
-        message: `Flutterwave ${plan} payment plan is not configured`,
+        message: `Flutterwave ${plan} payment plan is not configured.`,
+      });
+    }
+
+    if (provider === "bachs" && !selectedPlan.bachsProductId) {
+      return res.status(500).json({
+        success: false,
+        message: `Bachs ${plan} product is not configured.`,
       });
     }
 
@@ -343,34 +436,108 @@ export const createEmployerCheckoutSession = async (
         message: "You already have an active subscription",
       });
     }
+    
+    // UNIQUE TRANSACTION REFERENCE
 
-    // Unique Flutterwave transaction reference
     const txRef = `QND-EMP-${employer._id}-${Date.now()}-${crypto
       .randomBytes(4)
       .toString("hex")}`;
 
     const fullName =
       employer.displayName ||
-      `${employer.firstName || ""} ${
-        employer.lastName || ""
-      }`.trim();
+      `${employer.firstName || ""} ${employer.lastName || ""}`.trim();
 
-    // Create pending payment record BEFORE redirecting
-    await initiateSubscriptionCheckout({ role: "employer", accountId: employer._id, plan, txRef,
-      amount: selectedPlan.amount, currency: selectedPlan.currency, paymentPlanId: selectedPlan.paymentPlanId });
+    // CREATE PENDING PAYMENT WITH THE SELECTED PROVIDER
+
+    await initiateSubscriptionCheckout({
+      role: "employer",
+      accountId: employer._id,
+      plan,
+      txRef,
+      amount: selectedPlan.amount,
+      currency: selectedPlan.currency,
+      provider,
+      ...(provider === "bachs"
+        ? { providerProductId: selectedPlan.bachsProductId }
+        : { paymentPlanId: selectedPlan.paymentPlanId }),
+    });
+
+    // BACHS CHECKOUT
+
+    if (provider === "bachs") {
+      const checkout = await createBachsCheckoutSession(
+        {
+          product_cart: [
+            {
+              product_id: selectedPlan.bachsProductId,
+              quantity: 1,
+            },
+          ],
+
+          billing_currency: selectedPlan.currency,
+
+          payment_method_types: ["USD_CARD"],
+
+          customer: {
+            email: employer.email,
+            name: fullName,
+          },
+
+          reference: txRef,
+
+          success_url:
+            `${process.env.FRONTEND_URL}/employer/payment/success`,
+
+          cancel_url:
+            `${process.env.FRONTEND_URL}/employer/payment/cancelled`,
+
+          metadata: {
+            role: "employer",
+            accountId: String(employer._id),
+            plan,
+            txRef,
+          },
+        },
+        {
+          idempotencyKey: `qnduit-checkout-${txRef}`,
+        }
+      );
+
+      const savedCheckout = await EmployerPayment.updateOne(
+        {
+          txRef,
+          provider: "bachs",
+        },
+        {
+          $set: {
+            providerCheckoutId: checkout.checkout_id,
+          },
+        }
+      );
+
+      if (savedCheckout.matchedCount !== 1) {
+        throw new Error(
+          "Bachs checkout was created, but its ID could not be linked to the employer payment."
+        );
+      }
+
+      return res.json({
+        success: true,
+        checkoutUrl: checkout.checkout_url,
+        txRef,
+      });
+    }
+
+    // EXISTING FLUTTERWAVE CHECKOUT
 
     const response = await flutterwave.post("/payments", {
       tx_ref: txRef,
-
       amount: selectedPlan.amount,
-
       currency: selectedPlan.currency,
-
       payment_plan: selectedPlan.paymentPlanId,
 
       redirect_url:
-        `${process.env.BACKEND_URL}` +
-        `/api/payments/employer/payment/callback`,
+        `${process.env.BACKEND_URL}/api/payments/employer/payment/callback`,
 
       customer: {
         email: employer.email,
@@ -402,7 +569,7 @@ export const createEmployerCheckoutSession = async (
     });
   } catch (error) {
     console.error(
-      "Flutterwave employer checkout error:",
+      "EMPLOYER checkout initialization error:",
       error.response?.data || error.message
     );
 
@@ -431,6 +598,7 @@ export const employerFlutterwaveCallback = async (
 
     const payment = await EmployerPayment.findOne({
       txRef: tx_ref,
+      provider: "flutterwave",
     });
 
     if (!payment) {
