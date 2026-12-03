@@ -3,7 +3,7 @@ import { TALENT_PLANS } from "../config/talentPlans.js";
 import { createEmployerUpgradeCheckout } from "./employerUpgradeController.js";
 import { getEmployerPlan } from "../services/employerPlan.js";
 import process from "node:process";
-import { initiateSubscriptionCheckout, selectUnpaidSubscription, activateVerifiedSubscription, recordFailedSubscriptionPayment, currentPendingDowngrade } from "../services/subscriptionLifecycle.js";
+import { initiateSubscriptionCheckout, activateVerifiedSubscription, recordFailedSubscriptionPayment, currentPendingDowngrade } from "../services/subscriptionLifecycle.js";
 import { loadSubscriptionEvidence } from "../services/subscriptionStatus.js";
 import { resolveTalentPublication } from "../services/talentPublication.js";
 import flutterwave from "../utils/flutterwave.js";

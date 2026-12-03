@@ -17,6 +17,8 @@ import { generateTalentUsername } from "../utils/generateTalentUsername.js";
 import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import { calculateDiscount } from "../utils/calculateDiscount.js";
 import { discountedChargeOutcome, redeemHeldDiscount, redeemVerifiedDiscount } from "./discountRedemption.js";
+import { EMPLOYER_PLANS } from "../config/employerPlans.js";
+import { getBachsSubscription } from "../utils/bachs.js";
 
 const adapters = {
   talent: { Account: Talent, Subscription: TalentSubscription, Payment: TalentPayment, plans: ["public"] },
@@ -604,6 +606,721 @@ const moneyInCents = value => {
     : null;
 };
 
+const bachsRemoteProductId = subscription =>
+  subscription?.product?.id ||
+  subscription?.product_id ||
+  subscription?.items?.[0]?.product?.id ||
+  null;
+
+function bachsRemoteMatchesUpgrade(subscription, operation, plan) {
+  const expected = EMPLOYER_PLANS[plan];
+
+  return Boolean(
+    subscription &&
+    subscription.id === operation.subscriptionId &&
+    bachsRemoteProductId(subscription) === operation.toProductId &&
+    subscription.currency === expected?.currency &&
+    moneyInCents(subscription.amount) === moneyInCents(expected?.amount) &&
+    subscription.billing_cycle?.interval === "month" &&
+    Number(subscription.billing_cycle?.frequency) === 1 &&
+    Number(subscription.quantity) === 1
+  );
+}
+
+function isPotentialUpgradeInvoice(data, request) {
+  const source = EMPLOYER_PLANS[request.fromPlan];
+  const target = EMPLOYER_PLANS[request.toPlan];
+
+  const sourceMinor = moneyInCents(source?.amount);
+  const targetMinor = moneyInCents(target?.amount);
+  const subtotalMinor = moneyInCents(data?.subtotal ?? data?.total);
+
+  const difference = targetMinor - sourceMinor;
+  const startedAt = validProviderDate(
+    request.providerUpgrade?.requestStartedAt
+  );
+  const eventDate = validProviderDate(data?.created_at);
+
+  return Boolean(
+    source &&
+    target &&
+    source.currency === target.currency &&
+    data?.currency === target.currency &&
+    Number.isSafeInteger(difference) &&
+    difference > 0 &&
+    subtotalMinor !== null &&
+    subtotalMinor > 0 &&
+    subtotalMinor <= difference &&
+    startedAt &&
+    eventDate &&
+    eventDate.getTime() >= startedAt.getTime() - 60_000
+  );
+}
+
+async function syncBachsUpgradeSubscription({
+  data,
+  eventId,
+  eventCreatedAt,
+  eventType,
+}) {
+  if (
+    eventType !== "customer.subscription.updated" ||
+    typeof data?.subscription_id !== "string" ||
+    typeof data?.product_id !== "string"
+  ) {
+    return null;
+  }
+
+  const records = await Downgrade.find({
+    role: "employer",
+    requestVersion: 2,
+    actionType: "upgrade",
+    executionPolicy: "payment-upgrade-v1",
+    status: "awaiting_payment",
+    "providerUpgrade.subscriptionId": data.subscription_id,
+    "providerUpgrade.toProductId": data.product_id,
+  }).limit(2).lean();
+
+  if (!records.length) return null;
+
+  if (records.length !== 1) {
+    return {
+      synced: false,
+      reason: "ambiguous_bachs_upgrade_request",
+    };
+  }
+
+  const snapshot = records[0];
+  const accountId = String(snapshot.account);
+  const operation = snapshot.providerUpgrade;
+  const eventDate = validProviderDate(eventCreatedAt);
+  const expected = EMPLOYER_PLANS[snapshot.toPlan];
+
+  if (
+    !eventDate ||
+    !expected ||
+    data.currency !== expected.currency ||
+    moneyInCents(data.amount) !== moneyInCents(expected.amount) ||
+    data.billing_cycle?.interval !== "month" ||
+    Number(data.billing_cycle?.frequency) !== 1 ||
+    Number(data.quantity) !== 1
+  ) {
+    return {
+      synced: false,
+      reason: "upgrade_subscription_evidence_mismatch",
+    };
+  }
+
+  return serialized("employer", accountId, async ({
+    Subscription,
+    state,
+    session,
+  }) => {
+    const request = await Downgrade.findById(snapshot._id)
+      .session(session);
+
+    const current = await Subscription.findOne({
+      employer: accountId,
+      provider: "bachs",
+      providerSubscriptionId: data.subscription_id,
+    }).session(session);
+
+    if (!request || !current) {
+      return {
+        synced: false,
+        retryable: true,
+        reason: "upgrade_subscription_not_linked",
+      };
+    }
+
+    if (request.status === "applied") {
+      return {
+        synced: true,
+        replayed: true,
+        reason: "upgrade_already_applied",
+      };
+    }
+
+    if (request.status !== "awaiting_payment") {
+      return {
+        synced: true,
+        reason: "upgrade_no_longer_pending",
+      };
+    }
+
+    const op = request.providerUpgrade;
+
+    if (
+      (state.generation || 0) !== request.generation ||
+      current.plan !== request.fromPlan ||
+      current.providerProductId !== op.fromProductId ||
+      current.providerCustomerId !== data.customer?.customer_id
+    ) {
+      request.status = "superseded";
+      request.outcome = "superseded";
+      request.outcomeReason =
+        "Subscription changed before the Bachs upgrade was reconciled.";
+
+      await request.save({ session });
+
+      return {
+        synced: true,
+        reason: "upgrade_source_changed",
+      };
+    }
+
+    const previousEventDate = validProviderDate(
+      op.subscriptionEventCreatedAt
+    );
+
+    if (previousEventDate && previousEventDate >= eventDate) {
+      return {
+        synced: true,
+        replayed: true,
+        reason: "older_or_duplicate_upgrade_subscription_event",
+      };
+    }
+
+    op.subscriptionEventId = eventId;
+    op.subscriptionEventCreatedAt = eventDate;
+    op.subscriptionProductId = data.product_id;
+    op.requestStatus = "accepted";
+    op.requestRespondedAt = op.requestRespondedAt || new Date();
+
+    await request.save({ session });
+
+    return {
+      synced: true,
+      activated: false,
+      upgradePending: true,
+      reason: "awaiting_upgrade_invoice",
+    };
+  });
+}
+
+export async function syncBachsUpgradeInvoiceCreated({
+  data,
+  eventId,
+  eventCreatedAt,
+}) {
+  const invoiceId = data?.invoice_id;
+  const subscriptionId = data?.subscription?.subscription_id;
+  const customerId = data?.customer?.customer_id;
+  const eventDate = validProviderDate(eventCreatedAt);
+
+  // Ordinary subscription invoices are handled by the normal invoice flow.
+  if (
+    typeof invoiceId !== "string" ||
+    typeof subscriptionId !== "string"
+  ) {
+    return null;
+  }
+
+  const records = await Downgrade.find({
+    role: "employer",
+    requestVersion: 2,
+    actionType: "upgrade",
+    executionPolicy: "payment-upgrade-v1",
+    status: "awaiting_payment",
+    "providerUpgrade.subscriptionId": subscriptionId,
+  }).limit(2).lean();
+
+  if (!records.length) return null;
+
+  if (records.length !== 1) {
+    return {
+      synced: false,
+      reason: "ambiguous_upgrade_invoice_owner",
+    };
+  }
+
+  const snapshot = records[0];
+  const operation = snapshot.providerUpgrade;
+
+  if (!isPotentialUpgradeInvoice(data, snapshot)) {
+    return null;
+  }
+
+  if (operation.invoiceId && operation.invoiceId !== invoiceId) {
+    return null;
+  }
+
+  const totalMinor = moneyInCents(data.total);
+  const paidMinor = moneyInCents(data.amount_paid);
+  const remainingMinor = moneyInCents(data.amount_remaining);
+
+  if (
+    !eventDate ||
+    !customerId ||
+    !["open", "draft"].includes(data.status) ||
+    totalMinor === null ||
+    totalMinor <= 0 ||
+    paidMinor === null ||
+    remainingMinor === null ||
+    totalMinor !== paidMinor + remainingMinor ||
+    remainingMinor <= 0 ||
+    data.currency !== EMPLOYER_PLANS[snapshot.toPlan]?.currency
+  ) {
+    return {
+      synced: false,
+      reason: "invalid_upgrade_invoice_created_evidence",
+    };
+  }
+
+  const accountId = String(snapshot.account);
+
+  const current = await EmployerSubscription.findOne({
+    employer: accountId,
+    provider: "bachs",
+    providerSubscriptionId: subscriptionId,
+  }).lean();
+
+  if (!current) {
+    return {
+      synced: false,
+      retryable: true,
+      reason: "upgrade_subscription_not_linked_yet",
+    };
+  }
+
+  if (current.providerCustomerId !== customerId) {
+    return {
+      synced: false,
+      reason: "upgrade_invoice_customer_mismatch",
+    };
+  }
+
+  let remote;
+
+  try {
+    remote = await getBachsSubscription(subscriptionId);
+  } catch {
+    return {
+      synced: false,
+      retryable: true,
+      reason: "upgrade_subscription_remote_verification_unavailable",
+    };
+  }
+
+  if (
+    !bachsRemoteMatchesUpgrade(remote, operation, snapshot.toPlan) ||
+    remote.customer?.customer_id !== customerId
+  ) {
+    return {
+      synced: false,
+      retryable: true,
+      reason: "upgrade_subscription_update_not_yet_confirmed",
+    };
+  }
+
+  return serialized("employer", accountId, async ({
+    Subscription,
+    state,
+    session,
+  }) => {
+    const request = await Downgrade.findById(snapshot._id)
+      .session(session);
+
+    const subscription = await Subscription.findOne({
+      employer: accountId,
+      provider: "bachs",
+      providerSubscriptionId: subscriptionId,
+    }).session(session);
+
+    if (!request || !subscription) {
+      return {
+        synced: false,
+        retryable: true,
+        reason: "upgrade_invoice_owner_changed",
+      };
+    }
+
+    if (request.status !== "awaiting_payment") {
+      return {
+        synced: true,
+        reason: "upgrade_no_longer_pending",
+      };
+    }
+
+    const op = request.providerUpgrade;
+
+    if (op.invoiceId && op.invoiceId !== invoiceId) {
+      return {
+        synced: false,
+        reason: "upgrade_invoice_conflict",
+      };
+    }
+
+    if (
+      (state.generation || 0) !== request.generation ||
+      subscription.plan !== request.fromPlan ||
+      subscription.providerProductId !== op.fromProductId ||
+      subscription.providerCustomerId !== customerId
+    ) {
+      request.status = "superseded";
+      request.outcome = "superseded";
+      request.outcomeReason =
+        "Subscription changed before the upgrade invoice was reconciled.";
+
+      await request.save({ session });
+
+      return {
+        synced: true,
+        reason: "upgrade_source_changed",
+      };
+    }
+
+    const previousEventDate = validProviderDate(
+      op.invoiceCreatedEventAt
+    );
+
+    if (previousEventDate && previousEventDate >= eventDate) {
+      return {
+        synced: true,
+        replayed: true,
+        reason: "duplicate_upgrade_invoice_created",
+      };
+    }
+
+    op.invoiceId = invoiceId;
+    op.invoiceStatus = data.status;
+    op.invoiceCurrency = data.currency;
+    op.invoiceTotalMinor = totalMinor;
+    op.invoicePaidMinor = paidMinor;
+    op.invoiceRemainingMinor = remainingMinor;
+    op.invoiceCreatedEventId = eventId;
+    op.invoiceCreatedEventAt = eventDate;
+    op.requestStatus = "accepted";
+
+    await request.save({ session });
+
+    return {
+      synced: true,
+      invoiceRecorded: true,
+      invoiceId,
+      reason: "upgrade_invoice_recorded",
+    };
+  });
+}
+
+async function syncBachsUpgradeInvoice({
+  data,
+  eventId,
+  eventCreatedAt,
+  eventType,
+}) {
+  const isPaid = eventType === "invoice.paid";
+  const isFailed = eventType === "invoice.payment_failed";
+
+  if (!isPaid && !isFailed) return null;
+
+  const invoiceId = data?.invoice_id;
+  const subscriptionId = data?.subscription?.subscription_id;
+  const customerId = data?.customer?.customer_id;
+  const eventDate = validProviderDate(eventCreatedAt);
+
+  if (
+    typeof invoiceId !== "string" ||
+    typeof subscriptionId !== "string"
+  ) {
+    return null;
+  }
+
+  let snapshot = await Downgrade.findOne({
+    role: "employer",
+    executionPolicy: "payment-upgrade-v1",
+    "providerUpgrade.invoiceId": invoiceId,
+  }).lean();
+
+  if (!snapshot) {
+    const pending = await Downgrade.find({
+      role: "employer",
+      executionPolicy: "payment-upgrade-v1",
+      status: "awaiting_payment",
+      "providerUpgrade.subscriptionId": subscriptionId,
+    }).limit(2).lean();
+
+    if (
+      pending.length === 1 &&
+      !pending[0].providerUpgrade.invoiceId &&
+      isPotentialUpgradeInvoice(data, pending[0])
+    ) {
+      // invoice.created has not been processed yet. Ask Bachs to retry
+      // rather than incorrectly treating this as an ordinary renewal.
+      return {
+        synced: false,
+        retryable: true,
+        reason: "upgrade_invoice_created_event_not_processed",
+      };
+    }
+
+    return null;
+  }
+
+  if (snapshot.status === "applied") {
+    return {
+      synced: true,
+      replayed: true,
+      upgradeApplied: true,
+      invoiceId,
+    };
+  }
+
+  if (snapshot.status !== "awaiting_payment") {
+    return {
+      synced: true,
+      reason: "upgrade_no_longer_pending",
+    };
+  }
+
+  const operation = snapshot.providerUpgrade;
+  const accountId = String(snapshot.account);
+
+  const totalMinor = moneyInCents(data.total);
+  const paidMinor = moneyInCents(data.amount_paid);
+  const remainingMinor = moneyInCents(data.amount_remaining);
+
+  if (
+    !eventDate ||
+    !eventId ||
+    data.invoice_id !== operation.invoiceId ||
+    data.subscription?.subscription_id !== operation.subscriptionId ||
+    data.currency !== operation.invoiceCurrency ||
+    totalMinor === null ||
+    paidMinor === null ||
+    remainingMinor === null ||
+    totalMinor !== paidMinor + remainingMinor ||
+    totalMinor !== operation.invoiceTotalMinor
+  ) {
+    return {
+      synced: false,
+      reason: "upgrade_invoice_evidence_mismatch",
+    };
+  }
+
+  if (
+    !operation.invoiceCreatedEventAt ||
+    eventDate < new Date(operation.invoiceCreatedEventAt)
+  ) {
+    return {
+      synced: false,
+      retryable: true,
+      reason: "upgrade_invoice_created_event_not_ready",
+    };
+  }
+
+  if (
+    isPaid &&
+    (
+      data.status !== "paid" ||
+      paidMinor !== totalMinor ||
+      remainingMinor !== 0
+    )
+  ) {
+    return {
+      synced: false,
+      reason: "upgrade_invoice_not_fully_paid",
+    };
+  }
+
+  if (
+    isFailed &&
+    (
+      data.status !== "open" ||
+      remainingMinor <= 0 ||
+      paidMinor >= totalMinor
+    )
+  ) {
+    return {
+      synced: false,
+      reason: "upgrade_invoice_failure_evidence_invalid",
+    };
+  }
+
+  if (customerId !== snapshot.providerUpgrade?.customerId &&
+      snapshot.providerUpgrade?.customerId) {
+    return {
+      synced: false,
+      reason: "upgrade_invoice_customer_mismatch",
+    };
+  }
+
+  let remote = null;
+
+  if (isPaid) {
+    try {
+      remote = await getBachsSubscription(operation.subscriptionId);
+    } catch {
+      return {
+        synced: false,
+        retryable: true,
+        reason: "upgrade_subscription_remote_verification_unavailable",
+      };
+    }
+
+    if (
+      !bachsRemoteMatchesUpgrade(remote, operation, snapshot.toPlan) ||
+      remote.status !== "active" ||
+      remote.customer?.customer_id !== customerId
+    ) {
+      return {
+        synced: false,
+        retryable: true,
+        reason: "upgrade_subscription_not_confirmed_active",
+      };
+    }
+  }
+
+  return serialized("employer", accountId, async ({
+    Account,
+    Subscription,
+    state,
+    session,
+  }) => {
+    const request = await Downgrade.findById(snapshot._id)
+      .session(session);
+
+    const current = await Subscription.findOne({
+      employer: accountId,
+      provider: "bachs",
+      providerSubscriptionId: operation.subscriptionId,
+    }).session(session);
+
+    if (!request || !current) {
+      return {
+        synced: false,
+        retryable: true,
+        reason: "upgrade_subscription_not_linked",
+      };
+    }
+
+    if (request.status === "applied") {
+      return {
+        synced: true,
+        replayed: true,
+        upgradeApplied: true,
+      };
+    }
+
+    if (request.status !== "awaiting_payment") {
+      return {
+        synced: true,
+        reason: "upgrade_no_longer_pending",
+      };
+    }
+
+    const op = request.providerUpgrade;
+
+    if (
+      (state.generation || 0) !== request.generation ||
+      current.plan !== request.fromPlan ||
+      current.providerProductId !== op.fromProductId ||
+      current.providerCustomerId !== customerId
+    ) {
+      request.status = "superseded";
+      request.outcome = "superseded";
+      request.outcomeReason =
+        "Subscription changed before the upgrade invoice was paid.";
+
+      await request.save({ session });
+
+      return {
+        synced: true,
+        reason: "upgrade_source_changed",
+      };
+    }
+
+    if (isFailed) {
+      // Keep the old QNDUIT plan. Bachs may retry this invoice.
+      op.invoiceStatus = "open";
+      op.invoicePaidMinor = paidMinor;
+      op.invoiceRemainingMinor = remainingMinor;
+      op.invoiceFailedEventId = eventId;
+      op.invoiceFailedEventAt = eventDate;
+
+      await request.save({ session });
+
+      return {
+        synced: true,
+        paid: false,
+        upgradeApplied: false,
+        reason: "upgrade_invoice_payment_failed",
+      };
+    }
+
+    const periodStart =
+      validProviderDate(data.period_start) ||
+      current.currentPeriodStart;
+
+    const periodEnd =
+      validProviderDate(data.period_end) ||
+      current.currentPeriodEnd;
+
+    if (!periodStart || !periodEnd || periodEnd <= periodStart) {
+      return {
+        synced: false,
+        reason: "upgrade_invoice_period_invalid",
+      };
+    }
+
+    const now = new Date();
+    const nextGeneration = (state.generation || 0) + 1;
+
+    current.plan = request.toPlan;
+    current.providerProductId = op.toProductId;
+    current.providerStatus = "active";
+    current.status = "active";
+    current.currentPeriodStart = periodStart;
+    current.currentPeriodEnd = periodEnd;
+    current.providerEventCreatedAt = eventDate;
+    current.providerEventId = eventId;
+
+    await current.save({ session });
+
+    await Account.updateOne(
+      { _id: accountId },
+      {
+        $set: {
+          selectedPlan: request.toPlan,
+          paymentStatus: "active",
+          planExpiresAt: periodEnd,
+        },
+      },
+      { session }
+    );
+
+    await Lifecycle.updateOne(
+      { _id: state._id },
+      { $set: { generation: nextGeneration } },
+      { session }
+    );
+
+    op.invoiceStatus = "paid";
+    op.invoicePaidMinor = paidMinor;
+    op.invoiceRemainingMinor = 0;
+    op.invoicePaidEventId = eventId;
+    op.invoicePaidEventAt = eventDate;
+
+    request.status = "applied";
+    request.outcome = "applied";
+    request.appliedPlan = request.toPlan;
+    request.actualEffectiveAt = now;
+    request.appliedGeneration = nextGeneration;
+    request.outcomeReason = undefined;
+
+    await request.save({ session });
+
+    return {
+      synced: true,
+      paid: true,
+      upgradeApplied: true,
+      plan: request.toPlan,
+      invoiceId,
+      reason: "employer_upgrade_applied",
+    };
+  });
+}
+
 export async function syncBachsSubscription({
   data,
   eventId,
@@ -859,6 +1576,326 @@ export async function syncBachsSubscription({
   );
 }
 
+async function findBachsInvoiceSubscription(subscriptionId) {
+  const [talentSubscription, employerSubscription] =
+    await Promise.all([
+      TalentSubscription.findOne({
+        provider: "bachs",
+        providerSubscriptionId: subscriptionId,
+      }).lean(),
+
+      EmployerSubscription.findOne({
+        provider: "bachs",
+        providerSubscriptionId: subscriptionId,
+      }).lean(),
+    ]);
+
+  const matches = [];
+
+  if (talentSubscription) {
+    matches.push({
+      role: "talent",
+      subscription: talentSubscription,
+    });
+  }
+
+  if (employerSubscription) {
+    matches.push({
+      role: "employer",
+      subscription: employerSubscription,
+    });
+  }
+
+  return matches;
+}
+
+export async function syncBachsInvoice({
+  data,
+  eventId,
+  eventCreatedAt,
+  eventType,
+}) {
+  const isPaid = eventType === "invoice.paid";
+  const isFailed = eventType === "invoice.payment_failed";
+
+  const invoiceId = data?.invoice_id;
+  const subscriptionId = data?.subscription?.subscription_id;
+  const customerId = data?.customer?.customer_id;
+
+  const providerEventDate = validProviderDate(eventCreatedAt);
+
+  const periodStart = validProviderDate(data?.period_start);
+  const periodEnd = validProviderDate(data?.period_end);
+
+  const totalMinor = moneyInCents(data?.total);
+  const paidMinor = moneyInCents(data?.amount_paid);
+  const remainingMinor = moneyInCents(data?.amount_remaining);
+
+  if (
+    (!isPaid && !isFailed) ||
+    typeof eventId !== "string" ||
+    !eventId ||
+    typeof invoiceId !== "string" ||
+    !invoiceId ||
+    typeof subscriptionId !== "string" ||
+    !subscriptionId ||
+    typeof customerId !== "string" ||
+    !customerId ||
+    !providerEventDate ||
+    !periodStart ||
+    !periodEnd ||
+    periodEnd <= periodStart ||
+    !/^[A-Z]{3}$/.test(data?.currency || "") ||
+    totalMinor === null ||
+    totalMinor <= 0 ||
+    paidMinor === null ||
+    remainingMinor === null ||
+    totalMinor !== paidMinor + remainingMinor
+  ) {
+    return {
+      synced: false,
+      reason: "invalid_invoice_evidence",
+    };
+  }
+
+  if (
+    isPaid &&
+    (
+      data.status !== "paid" ||
+      paidMinor !== totalMinor ||
+      remainingMinor !== 0
+    )
+  ) {
+    return {
+      synced: false,
+      reason: "invoice_not_fully_paid",
+    };
+  }
+
+  if (
+    isFailed &&
+    (
+      data.status !== "open" ||
+      remainingMinor <= 0 ||
+      paidMinor >= totalMinor
+    )
+  ) {
+    return {
+      synced: false,
+      reason: "invoice_failure_evidence_invalid",
+    };
+  }
+
+  const matches =
+    await findBachsInvoiceSubscription(subscriptionId);
+
+  if (matches.length === 0) {
+    return {
+      synced: false,
+      retryable: true,
+      reason: "subscription_not_linked_yet",
+    };
+  }
+
+  if (matches.length !== 1) {
+    return {
+      synced: false,
+      reason: "ambiguous_subscription_identity",
+    };
+  }
+
+  const { role, subscription: locatedSubscription } = matches[0];
+
+  const accountId = String(
+    locatedSubscription[role] || ""
+  ).toLowerCase();
+
+  if (!/^[a-f\d]{24}$/i.test(accountId)) {
+    return {
+      synced: false,
+      reason: "invalid_subscription_owner",
+    };
+  }
+
+  return serialized(
+    role,
+    accountId,
+    async ({
+      Account,
+      Subscription,
+      Payment,
+      session,
+    }) => {
+      const current = await Subscription.findOne({
+        _id: locatedSubscription._id,
+        [role]: accountId,
+        provider: "bachs",
+        providerSubscriptionId: subscriptionId,
+      }).session(session);
+
+      if (!current) {
+        return {
+          synced: false,
+          retryable: true,
+          reason: "subscription_changed_during_reconciliation",
+        };
+      }
+
+      if (
+        ["canceled", "expired"].includes(current.status) ||
+        current.endedAt
+      ) {
+        return {
+          synced: false,
+          reason: "subscription_is_terminal",
+        };
+      }
+
+      if (!["active", "past_due"].includes(current.status)) {
+        return {
+          synced: false,
+          retryable: true,
+          reason: "subscription_not_ready_for_invoice",
+        };
+      }
+
+      if (
+        !current.providerCustomerId ||
+        current.providerCustomerId !== customerId ||
+        !current.providerProductId
+      ) {
+        return {
+          synced: false,
+          reason: "invoice_subscription_identity_mismatch",
+        };
+      }
+
+      if (!current.lastTxRef || !current.lastTransactionId) {
+        return {
+          synced: false,
+          retryable: true,
+          reason: "original_subscription_payment_not_linked",
+        };
+      }
+
+      const payment = await Payment.findOne({
+        [role]: accountId,
+        provider: "bachs",
+        plan: current.plan,
+        txRef: current.lastTxRef,
+        transactionId: String(current.lastTransactionId),
+      }).session(session);
+
+      if (!payment) {
+        return {
+          synced: false,
+          retryable: true,
+          reason: "original_subscription_payment_not_found",
+        };
+      }
+
+      if (
+        payment.status !== "successful" ||
+        !linked(current, payment)
+      ) {
+        return {
+          synced: false,
+          reason: "original_subscription_payment_not_verified",
+        };
+      }
+
+      if (
+        payment.metadata?.providerProductId !==
+          current.providerProductId ||
+        payment.currency !== data.currency ||
+        amountInCents(payment.amount) !== totalMinor
+      ) {
+        return {
+          synced: false,
+          reason: "invoice_product_or_price_mismatch",
+        };
+      }
+
+      const previousEventDate = validProviderDate(
+        current.providerEventCreatedAt
+      );
+
+      if (
+        previousEventDate &&
+        previousEventDate >= providerEventDate
+      ) {
+        return {
+          synced: true,
+          replayed: true,
+          reason: "older_or_duplicate_invoice_event",
+        };
+      }
+
+      const currentPeriodEnd = validProviderDate(
+        current.currentPeriodEnd
+      );
+
+      if (
+        currentPeriodEnd &&
+        periodEnd < currentPeriodEnd
+      ) {
+        return {
+          synced: true,
+          replayed: true,
+          reason: "invoice_period_is_stale",
+        };
+      }
+
+      current.providerEventCreatedAt = providerEventDate;
+      current.providerEventId = eventId;
+      current.providerStatus = isPaid
+        ? "active"
+        : "past_due";
+
+      if (isPaid) {
+        current.status = "active";
+        current.currentPeriodStart = periodStart;
+        current.currentPeriodEnd = periodEnd;
+      } else {
+        current.status = "past_due";
+      }
+
+      await current.save({ session });
+
+      const accountUpdate = isPaid
+        ? {
+            selectedPlan: current.plan,
+            paymentStatus: "active",
+            ...(role === "talent"
+              ? { publicProfileEnabled: true }
+              : { planExpiresAt: periodEnd }),
+          }
+        : {
+            selectedPlan: current.plan,
+            paymentStatus: "past_due",
+            ...(role === "talent"
+              ? { publicProfileEnabled: false }
+              : {}),
+          };
+
+      await Account.updateOne(
+        { _id: accountId },
+        { $set: accountUpdate },
+        { session }
+      );
+
+      return {
+        synced: true,
+        paid: isPaid,
+        invoiceId,
+        subscriptionId,
+        reason: isPaid
+          ? "renewal_recorded"
+          : "renewal_payment_failed",
+      };
+    }
+  );
+}
 
 async function writeSubscriptionPeriod({ role, account, Account, Subscription, session, now, plan, provider, billing }) {
   const end = new Date(now);

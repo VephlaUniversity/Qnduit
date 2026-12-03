@@ -134,3 +134,69 @@ export const verifyBachsWebhook = ({ rawBody, headers }) => {
 
   return webhooks.constructEvent(rawBody, headers, secret);
 };
+
+
+// Retrieve an existing subscription.
+export const getBachsSubscription = async subscriptionId => {
+  const id = validateId(subscriptionId, "Bachs subscription ID");
+
+  const response = await getBachsClient().get(
+    `/subscriptions/${id}`
+  );
+
+  return response.data;
+};
+
+export const updateBachsSubscriptionPlan = async (
+  subscriptionId,
+  productId,
+  { idempotencyKey } = {}
+) => {
+  const id = validateId(subscriptionId, "Bachs subscription ID");
+
+  if (
+    typeof productId !== "string" ||
+    !productId.trim() ||
+    productId.trim().length > 64
+  ) {
+    throw new TypeError("A valid Bachs product ID is required.");
+  }
+
+  if (
+    typeof idempotencyKey !== "string" ||
+    !idempotencyKey.trim()
+  ) {
+    throw new TypeError(
+      "A persistent Bachs idempotency key is required."
+    );
+  }
+
+  const response = await getBachsClient().patch(
+    `/subscriptions/${id}`,
+    {
+      product_id: productId.trim(),
+      proration_behavior: "invoice_now",
+    },
+    {
+      headers: {
+        "Idempotency-Key": idempotencyKey.trim(),
+      },
+    }
+  );
+
+  const subscription = response.data;
+
+  if (
+    !subscription ||
+    subscription.id !== subscriptionId.trim()
+  ) {
+    const error = new Error(
+      "Bachs returned an invalid subscription update response."
+    );
+    error.code = "BACHS_INVALID_SUBSCRIPTION_RESPONSE";
+    throw error;
+  }
+
+  return subscription;
+};
+
