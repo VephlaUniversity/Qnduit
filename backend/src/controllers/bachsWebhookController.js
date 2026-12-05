@@ -5,10 +5,6 @@ import {
   verifyBachsWebhook,
 } from "../utils/bachs.js";
 
-import {
-  SubscriptionProviderEvent,
-} from "../models/SubscriptionLifecycle.js";
-
 import TalentPayment from "../models/TalentPayment.js";
 import EmployerPayment from "../models/EmployerPayment.js";
 
@@ -17,7 +13,12 @@ import {
   recordUnlinkedSubscriptionCharge,
   syncBachsSubscription,
   syncBachsInvoice,
+  syncBachsUpgradeInvoiceCreated,
 } from "../services/subscriptionLifecycle.js";
+
+import {
+  SubscriptionProviderEvent,
+} from "../models/SubscriptionLifecycle.js";
 
 const eventRecordId = eventId => `bachs:${eventId}`;
 
@@ -287,74 +288,119 @@ export const handleBachsWebhook = async (req, res) => {
 
     let result;
 
+    
     switch (event.type) {
-        case "collection.succeeded":
-            result = await processCollectionSucceeded(event.data);
-            break;
+      case "collection.succeeded": {
+        result = await processCollectionSucceeded(event.data);
+        break;
+      }
 
-        case "customer.subscription.created":
-        case "customer.subscription.updated":
-        case "customer.subscription.deleted": {
-            if (
-            event.type === "customer.subscription.deleted" &&
-            event.data.status !== "canceled"
-            ) {
-            result = {
-                status: "ignored",
-                reason:
-                "Bachs deletion event did not contain a canceled subscription status.",
-            };
-            break;
-            }
-
-            const syncResult = await syncBachsSubscription({
-            data: event.data,
-            eventId: event.id,
-            eventCreatedAt: event.created_at,
-            });
-
-            result = {
-            status: syncResult.synced ? "processed" : "ignored",
+      case "customer.subscription.created":
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted": {
+        if (
+          event.type === "customer.subscription.deleted" &&
+          event.data.status !== "canceled"
+        ) {
+          result = {
+            status: "ignored",
             reason:
-                syncResult.reason ||
-                "Bachs subscription event synchronized.",
-            };
-
-            break;
+              "Bachs deletion event did not contain a canceled subscription status.",
+          };
+          break;
         }
 
-        case "invoice.paid":
-        case "invoice.payment_failed": {
-        const invoiceResult = await syncBachsInvoice({
-            data: event.data,
-            eventId: event.id,
-            eventCreatedAt: event.created_at,
-            eventType: event.type,
+        const syncResult = await syncBachsSubscription({
+          data: event.data,
+          eventId: event.id,
+          eventCreatedAt: event.created_at,
+          eventType: event.type,
         });
 
-        if (invoiceResult.retryable) {
-            throw Object.assign(
-            new Error(invoiceResult.reason || "Invoice reconciliation needs another attempt."),
-            { code: "BACHS_INVOICE_RETRYABLE" }
-            );
+        if (syncResult?.retryable) {
+          throw Object.assign(
+            new Error(
+              syncResult.reason ||
+              "Bachs subscription reconciliation needs another attempt."
+            ),
+            { code: "BACHS_SUBSCRIPTION_RETRYABLE" }
+          );
         }
 
         result = {
-            status: invoiceResult.synced ? "processed" : "ignored",
-            reason:
-            invoiceResult.reason ||
+          status: syncResult?.synced ? "processed" : "ignored",
+          reason:
+            syncResult?.reason ||
+            "Bachs subscription event synchronized.",
+        };
+
+        break;
+      }
+
+      case "invoice.created": {
+        const invoiceResult = await syncBachsUpgradeInvoiceCreated({
+          data: event.data,
+          eventId: event.id,
+          eventCreatedAt: event.created_at,
+        });
+
+        if (invoiceResult?.retryable) {
+          throw Object.assign(
+            new Error(
+              invoiceResult.reason ||
+              "Bachs upgrade invoice reconciliation needs another attempt."
+            ),
+            { code: "BACHS_UPGRADE_INVOICE_RETRYABLE" }
+          );
+        }
+
+        result = {
+          status: invoiceResult?.synced ? "processed" : "ignored",
+          reason:
+            invoiceResult?.reason ||
+            "No pending Bachs upgrade matched this invoice.",
+        };
+
+        break;
+      }
+
+      case "invoice.paid":
+      case "invoice.payment_failed": {
+        const invoiceResult = await syncBachsInvoice({
+          data: event.data,
+          eventId: event.id,
+          eventCreatedAt: event.created_at,
+          eventType: event.type,
+        });
+
+        if (invoiceResult?.retryable) {
+          throw Object.assign(
+            new Error(
+              invoiceResult.reason ||
+              "Bachs invoice reconciliation needs another attempt."
+            ),
+            { code: "BACHS_INVOICE_RETRYABLE" }
+          );
+        }
+
+        result = {
+          status: invoiceResult?.synced ? "processed" : "ignored",
+          reason:
+            invoiceResult?.reason ||
             "Bachs invoice event reconciled.",
         };
 
         break;
-        }
+      }
 
-        default:
-            result = {
-            status: "ignored",
-            reason: `Event type ${event.type} is not handled by this webhook version.`,
-            };
+      default: {
+        result = {
+          status: "ignored",
+          reason: `Event type ${event.type} is not handled by this webhook version.`,
+        };
+      }
     }
+
     await finishEvent(id, result);
 
     return respond(res, 200, "Webhook received.");
@@ -390,7 +436,6 @@ export const handleBachsWebhook = async (req, res) => {
       }
     }
 
-    // A 5xx response lets Bachs retry a failed delivery.
     return respond(res, 500, "Webhook processing failed.");
   }
 };

@@ -165,7 +165,7 @@ export async function initiateEmployerUpgrade({
           { role: "employer" }
         );
 
-        const stale =
+        const stale = prior.status !== "applied" && (
           prior.generation !== (state.generation || 0) ||
           (
             payment &&
@@ -184,7 +184,8 @@ export async function initiateEmployerUpgrade({
               evidence.subscription?.providerSubscriptionId !==
                 prior.providerUpgrade.subscriptionId
             )
-          );
+          )
+        );
 
         return {
           created: false,
@@ -251,9 +252,11 @@ export async function initiateEmployerUpgrade({
         existingBachsUpgrade &&
         (
           typeof sourceSubscription.providerSubscriptionId !== "string" ||
-          !sourceSubscription.providerSubscriptionId ||
+          !sourceSubscription.providerSubscriptionId.trim() ||
+          typeof sourceSubscription.providerCustomerId !== "string" ||
+          !sourceSubscription.providerCustomerId.trim() ||
           typeof sourceSubscription.providerProductId !== "string" ||
-          !sourceSubscription.providerProductId
+          !sourceSubscription.providerProductId.trim()
         )
       ) {
         throw fail(
@@ -340,6 +343,7 @@ export async function initiateEmployerUpgrade({
       const providerUpgrade = existingBachsUpgrade
         ? {
             subscriptionId: sourceSubscription.providerSubscriptionId,
+            customerId: sourceSubscription.providerCustomerId,
             fromProductId: sourceSubscription.providerProductId,
             toProductId: price.bachsProductId,
             idempotencyKey: `qnduit-emp-upgrade-${id}`,
@@ -422,16 +426,17 @@ function matchesBachsUpgradeTarget(subscription, operation, plan) {
   const expected = EMPLOYER_PLANS[plan];
   const expectedMinor = bachsAmountInMinor(expected?.amount);
 
-  return Boolean(
-    subscription &&
-    subscription.id === operation.subscriptionId &&
-    bachsProductIdFromSubscription(subscription) === operation.toProductId &&
-    subscription.currency === expected.currency &&
-    bachsAmountInMinor(subscription.amount) === expectedMinor &&
-    subscription.billing_cycle?.interval === "month" &&
-    Number(subscription.billing_cycle?.frequency) === 1 &&
-    Number(subscription.quantity) === 1
-  );
+    return Boolean(
+      subscription &&
+      subscription.id === operation.subscriptionId &&
+      subscription.customer?.customer_id === operation.customerId &&
+      bachsProductIdFromSubscription(subscription) === operation.toProductId &&
+      subscription.currency === expected.currency &&
+      bachsAmountInMinor(subscription.amount) === expectedMinor &&
+      subscription.billing_cycle?.interval === "month" &&
+      Number(subscription.billing_cycle?.frequency) === 1 &&
+      Number(subscription.quantity) === 1
+    );
 }
 
 async function persistBachsUpgradeState(accountId, historyId, patch, rejected = false) {
@@ -698,6 +703,23 @@ export async function executeBachsEmployerUpgrade({
       throw error;
     }
 
+    if (error.code === "BACHS_CONFIGURATION_ERROR") {
+      await persistBachsUpgradeState(
+        accountId,
+        historyId,
+        {
+          requestStatus: "prepared",
+          requestStartedAt: null,
+        }
+      ).catch(() => {});
+
+      throw fail(
+        503,
+        "BACHS_CONFIGURATION_ERROR",
+        "Bachs payment configuration is unavailable."
+      );
+    }
+
     const status = error.response?.status;
     const rejected = [400, 401, 403, 404, 422].includes(status);
 
@@ -723,13 +745,94 @@ export async function executeBachsEmployerUpgrade({
 }
 
 
-export async function completeEmployerUpgradeCheckout({ accountId, paymentId, checkoutUrl, uncertain = false }) {
-  return withSubscriptionLifecycleTransaction("employer", accountId, async ({ Payment, state, session }) => {
-    const payment = await Payment.findOne({ _id: paymentId, employer: accountId }).session(session);
-    if (!payment?.metadata?.upgradeRequest) throw fail(409, "SUBSCRIPTION_EVIDENCE_UNAVAILABLE", "Upgrade checkout not found.");
-    const ready = checkoutUrl || (payment.metadata.checkoutState === "ready" && payment.metadata.checkoutUrl);
-    payment.metadata = { ...payment.metadata, checkoutState: ready ? "ready" : uncertain ? "unconfirmed" : "initializing", ...(ready ? { checkoutUrl: ready } : {}) };
-    await payment.save({ session });
-    return { current: payment.activationGeneration === (state.generation || 0) && String(state.pendingPayment || "") === String(paymentId) };
-  });
+export async function completeEmployerUpgradeCheckout({
+  accountId,
+  paymentId,
+  checkoutUrl,
+  providerCheckoutId,
+  uncertain = false,
+}) {
+  return withSubscriptionLifecycleTransaction(
+    "employer",
+    accountId,
+    async ({ Payment, state, session }) => {
+      const payment = await Payment.findOne({
+        _id: paymentId,
+        employer: accountId,
+      }).session(session);
+
+      if (!payment?.metadata?.upgradeRequest) {
+        throw fail(
+          409,
+          "SUBSCRIPTION_EVIDENCE_UNAVAILABLE",
+          "Upgrade checkout not found."
+        );
+      }
+
+      if (providerCheckoutId !== undefined) {
+        if (
+          payment.provider !== "bachs" ||
+          typeof providerCheckoutId !== "string" ||
+          !providerCheckoutId.trim()
+        ) {
+          throw fail(
+            409,
+            "SUBSCRIPTION_CHECKOUT_CONFIGURATION",
+            "The Bachs checkout ID is invalid."
+          );
+        }
+
+        if (
+          payment.providerCheckoutId &&
+          String(payment.providerCheckoutId) !== providerCheckoutId
+        ) {
+          throw fail(
+            409,
+            "SUBSCRIPTION_CHECKOUT_CONFLICT",
+            "A different provider checkout is already associated with this payment."
+          );
+        }
+
+        payment.providerCheckoutId = providerCheckoutId;
+      }
+
+      const savedCheckoutUrl =
+        checkoutUrl || payment.metadata.checkoutUrl;
+
+      const checkoutUrlValid =
+        typeof savedCheckoutUrl === "string" &&
+        /^https:\/\//i.test(savedCheckoutUrl);
+
+      const savedCheckoutId =
+        providerCheckoutId || payment.providerCheckoutId;
+
+      const ready =
+        checkoutUrlValid &&
+        (
+          payment.provider !== "bachs" ||
+          (
+            typeof savedCheckoutId === "string" &&
+            savedCheckoutId.trim().length > 0
+          )
+        );
+
+      payment.metadata = {
+        ...(payment.metadata || {}),
+        checkoutState: ready
+          ? "ready"
+          : uncertain
+            ? "unconfirmed"
+            : "initializing",
+        ...(ready ? { checkoutUrl: savedCheckoutUrl } : {}),
+      };
+
+      await payment.save({ session });
+
+      return {
+        current:
+          payment.activationGeneration === (state.generation || 0) &&
+          String(state.pendingPayment || "") === String(paymentId),
+      };
+    }
+  );
 }

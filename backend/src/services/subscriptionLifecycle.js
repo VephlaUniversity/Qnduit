@@ -251,7 +251,126 @@ export async function initiateSubscriptionCheckout({
   );
 }
 
+// Free/pay-later selections update account tracking only.
+// They never activate a subscription or authorize payment.
+export async function selectUnpaidSubscription({
+  role,
+  accountId,
+  plan,
+}) {
+  return serialized(
+    role,
+    accountId,
+    async ({
+      Account,
+      Subscription,
+      Payment,
+      account,
+      state,
+      session,
+    }) => {
+      const validPlan =
+        role === "talent"
+          ? plan === "free"
+          : role === "employer" &&
+            adapters.employer.plans.includes(plan);
 
+      if (!validPlan) {
+        throw failure(
+          400,
+          "SUBSCRIPTION_PLAN_INVALID",
+          "Invalid plan."
+        );
+      }
+
+      if (
+        account.accountStatus !== "active" ||
+        !account.isVerified
+      ) {
+        throw failure(
+          403,
+          "SUBSCRIPTION_CHECKOUT_DENIED",
+          "An active account with confirmed email is required."
+        );
+      }
+
+      const activeStatuses =
+        role === "talent"
+          ? ["active", "past_due"]
+          : ["active"];
+
+      const existingSubscription = await Subscription.exists({
+        [role]: accountId,
+        status: { $in: activeStatuses },
+      }).session(session);
+
+      if (existingSubscription) {
+        throw failure(
+          409,
+          "SUBSCRIPTION_ALREADY_ACTIVE",
+          "An active subscription cannot be replaced by an unpaid selection."
+        );
+      }
+
+      // Do not allow a free/pay-later selection to overwrite
+      // an existing checkout that may still complete successfully.
+      if (state.pendingPayment) {
+        const previousPayment = await Payment.findOne({
+          _id: state.pendingPayment,
+          [role]: accountId,
+        })
+          .select("status")
+          .session(session)
+          .lean();
+
+        if (
+          previousPayment &&
+          ["pending", "successful"].includes(previousPayment.status)
+        ) {
+          throw failure(
+            409,
+            "SUBSCRIPTION_CHECKOUT_PENDING",
+            "Resolve your existing payment before changing your plan selection."
+          );
+        }
+
+        if (
+          !previousPayment ||
+          ["failed", "refunded"].includes(previousPayment.status)
+        ) {
+          await Lifecycle.updateOne(
+            { _id: state._id },
+            {
+              $set: {
+                generation: generation(state) + 1,
+                pendingPayment: null,
+              },
+            },
+            { session }
+          );
+        } else {
+          throw failure(
+            409,
+            "SUBSCRIPTION_PAYMENT_RECONCILIATION_REQUIRED",
+            "The existing payment must be reconciled before changing your plan selection."
+          );
+        }
+      }
+
+      await Account.updateOne(
+        { _id: accountId },
+        {
+          $set: {
+            selectedPlan: plan,
+            paymentStatus:
+              role === "talent" ? "none" : "pending",
+          },
+        },
+        { session }
+      );
+    }
+  );
+}
 
 async function retainCharge(
   transaction,
@@ -627,7 +746,7 @@ function bachsRemoteMatchesUpgrade(subscription, operation, plan) {
   );
 }
 
-function isPotentialUpgradeInvoice(data, request) {
+function isPotentialUpgradeInvoice(data, request, eventCreatedAt) {
   const source = EMPLOYER_PLANS[request.fromPlan];
   const target = EMPLOYER_PLANS[request.toPlan];
 
@@ -639,7 +758,7 @@ function isPotentialUpgradeInvoice(data, request) {
   const startedAt = validProviderDate(
     request.providerUpgrade?.requestStartedAt
   );
-  const eventDate = validProviderDate(data?.created_at);
+  const eventDate = validProviderDate(eventCreatedAt);
 
   return Boolean(
     source &&
@@ -665,6 +784,8 @@ async function syncBachsUpgradeSubscription({
 }) {
   if (
     eventType !== "customer.subscription.updated" ||
+    typeof eventId !== "string" ||
+    !eventId ||
     typeof data?.subscription_id !== "string" ||
     typeof data?.product_id !== "string"
   ) {
@@ -752,8 +873,12 @@ async function syncBachsUpgradeSubscription({
 
     if (
       (state.generation || 0) !== request.generation ||
+      current.status !== "active" ||
+      current.providerStatus !== "active" ||
       current.plan !== request.fromPlan ||
       current.providerProductId !== op.fromProductId ||
+      !op.customerId ||
+      current.providerCustomerId !== op.customerId ||
       current.providerCustomerId !== data.customer?.customer_id
     ) {
       request.status = "superseded";
@@ -837,7 +962,7 @@ export async function syncBachsUpgradeInvoiceCreated({
   const snapshot = records[0];
   const operation = snapshot.providerUpgrade;
 
-  if (!isPotentialUpgradeInvoice(data, snapshot)) {
+  if (!isPotentialUpgradeInvoice(data, snapshot, eventCreatedAt)) {
     return null;
   }
 
@@ -851,6 +976,8 @@ export async function syncBachsUpgradeInvoiceCreated({
 
   if (
     !eventDate ||
+    typeof eventId !== "string" ||
+    !eventId ||
     !customerId ||
     !["open", "draft"].includes(data.status) ||
     totalMinor === null ||
@@ -883,7 +1010,13 @@ export async function syncBachsUpgradeInvoiceCreated({
     };
   }
 
-  if (current.providerCustomerId !== customerId) {
+  if (
+    !operation.customerId ||
+    current.status !== "active" ||
+    current.providerStatus !== "active" ||
+    current.providerCustomerId !== operation.customerId ||
+    current.providerCustomerId !== customerId
+  ) {
     return {
       synced: false,
       reason: "upgrade_invoice_customer_mismatch",
@@ -953,8 +1086,12 @@ export async function syncBachsUpgradeInvoiceCreated({
 
     if (
       (state.generation || 0) !== request.generation ||
+      subscription.status !== "active" ||
+      subscription.providerStatus !== "active" ||
       subscription.plan !== request.fromPlan ||
       subscription.providerProductId !== op.fromProductId ||
+      !op.customerId ||
+      subscription.providerCustomerId !== op.customerId ||
       subscription.providerCustomerId !== customerId
     ) {
       request.status = "superseded";
@@ -1043,10 +1180,8 @@ async function syncBachsUpgradeInvoice({
     if (
       pending.length === 1 &&
       !pending[0].providerUpgrade.invoiceId &&
-      isPotentialUpgradeInvoice(data, pending[0])
+      isPotentialUpgradeInvoice(data, pending[0], eventCreatedAt)
     ) {
-      // invoice.created has not been processed yet. Ask Bachs to retry
-      // rather than incorrectly treating this as an ordinary renewal.
       return {
         synced: false,
         retryable: true,
@@ -1137,8 +1272,11 @@ async function syncBachsUpgradeInvoice({
     };
   }
 
-  if (customerId !== snapshot.providerUpgrade?.customerId &&
-      snapshot.providerUpgrade?.customerId) {
+    if (
+      !operation.customerId ||
+      !customerId ||
+      customerId !== operation.customerId
+    ) {
     return {
       synced: false,
       reason: "upgrade_invoice_customer_mismatch",
@@ -1213,8 +1351,12 @@ async function syncBachsUpgradeInvoice({
 
     if (
       (state.generation || 0) !== request.generation ||
+      current.status !== "active" ||
+      current.providerStatus !== "active" ||
       current.plan !== request.fromPlan ||
       current.providerProductId !== op.fromProductId ||
+      !op.customerId ||
+      current.providerCustomerId !== op.customerId ||
       current.providerCustomerId !== customerId
     ) {
       request.status = "superseded";
@@ -1248,21 +1390,6 @@ async function syncBachsUpgradeInvoice({
       };
     }
 
-    const periodStart =
-      validProviderDate(data.period_start) ||
-      current.currentPeriodStart;
-
-    const periodEnd =
-      validProviderDate(data.period_end) ||
-      current.currentPeriodEnd;
-
-    if (!periodStart || !periodEnd || periodEnd <= periodStart) {
-      return {
-        synced: false,
-        reason: "upgrade_invoice_period_invalid",
-      };
-    }
-
     const now = new Date();
     const nextGeneration = (state.generation || 0) + 1;
 
@@ -1270,8 +1397,6 @@ async function syncBachsUpgradeInvoice({
     current.providerProductId = op.toProductId;
     current.providerStatus = "active";
     current.status = "active";
-    current.currentPeriodStart = periodStart;
-    current.currentPeriodEnd = periodEnd;
     current.providerEventCreatedAt = eventDate;
     current.providerEventId = eventId;
 
@@ -1283,7 +1408,9 @@ async function syncBachsUpgradeInvoice({
         $set: {
           selectedPlan: request.toPlan,
           paymentStatus: "active",
-          planExpiresAt: periodEnd,
+          ...(current.currentPeriodEnd
+            ? { planExpiresAt: current.currentPeriodEnd }
+            : {}),
         },
       },
       { session }
@@ -1325,7 +1452,17 @@ export async function syncBachsSubscription({
   data,
   eventId,
   eventCreatedAt,
+  eventType,
 }) {
+  const upgradeResult = await syncBachsUpgradeSubscription({
+    data,
+    eventId,
+    eventCreatedAt,
+    eventType,
+  });
+
+  if (upgradeResult) return upgradeResult;
+
   const metadata = data?.metadata || {};
 
   const role = metadata.role;
@@ -1631,6 +1768,15 @@ export async function syncBachsInvoice({
   const paidMinor = moneyInCents(data?.amount_paid);
   const remainingMinor = moneyInCents(data?.amount_remaining);
 
+  const upgradeResult = await syncBachsUpgradeInvoice({
+    data,
+    eventId,
+    eventCreatedAt,
+    eventType,
+  });
+
+  if (upgradeResult) return upgradeResult;
+  
   if (
     (!isPaid && !isFailed) ||
     typeof eventId !== "string" ||
