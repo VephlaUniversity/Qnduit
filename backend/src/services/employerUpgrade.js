@@ -426,17 +426,21 @@ function matchesBachsUpgradeTarget(subscription, operation, plan) {
   const expected = EMPLOYER_PLANS[plan];
   const expectedMinor = bachsAmountInMinor(expected?.amount);
 
-    return Boolean(
-      subscription &&
-      subscription.id === operation.subscriptionId &&
-      subscription.customer?.customer_id === operation.customerId &&
-      bachsProductIdFromSubscription(subscription) === operation.toProductId &&
-      subscription.currency === expected.currency &&
-      bachsAmountInMinor(subscription.amount) === expectedMinor &&
-      subscription.billing_cycle?.interval === "month" &&
-      Number(subscription.billing_cycle?.frequency) === 1 &&
-      Number(subscription.quantity) === 1
-    );
+  return Boolean(
+    subscription &&
+    expected &&
+    typeof operation?.customerId === "string" &&
+    operation.customerId.trim() &&
+    typeof subscription.customer?.customer_id === "string" &&
+    subscription.customer.customer_id === operation.customerId &&
+    subscription.id === operation.subscriptionId &&
+    bachsProductIdFromSubscription(subscription) === operation.toProductId &&
+    subscription.currency === expected.currency &&
+    bachsAmountInMinor(subscription.amount) === expectedMinor &&
+    subscription.billing_cycle?.interval === "month" &&
+    Number(subscription.billing_cycle?.frequency) === 1 &&
+    Number(subscription.quantity) === 1
+  );
 }
 
 async function persistBachsUpgradeState(accountId, historyId, patch, rejected = false) {
