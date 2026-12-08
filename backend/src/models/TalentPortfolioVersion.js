@@ -218,6 +218,17 @@ const talentPortfolioVersionSchema = new mongoose.Schema(
       index: true,
     },
 
+    unlistedRevision: { type: String, select: false },
+    unlistedLink: {
+      type: new mongoose.Schema({
+        hash: { type: String, required: true },
+        ownerRevision: { type: String, required: true },
+        versionRevision: { type: String, default: null },
+        expiresAt: { type: Date, required: true },
+      }, { _id: false }),
+      default: undefined,
+      select: false,
+    },
     publishedAt: {
       type: Date,
       default: null,
@@ -240,6 +251,8 @@ talentPortfolioVersionSchema.index(
     name: "talent_portfolio_versions_owner_updated",
   }
 );
+
+talentPortfolioVersionSchema.index({ "unlistedLink.hash": 1 }, { sparse: true });
 
 export default mongoose.models.TalentPortfolioVersion ||
   mongoose.model("TalentPortfolioVersion", talentPortfolioVersionSchema);

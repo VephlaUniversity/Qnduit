@@ -80,7 +80,7 @@ export async function persistTalentAvatar(id, previous, updates, asset) {
   try {
     const talent = await Talent.findOneAndUpdate({ _id: id,
       "avatar.url": previous.avatar?.url ?? null, "avatar.public_id": previous.avatar?.public_id ?? null,
-    }, updates, { new: true, runValidators: true, context: "query", omitUndefined: true, writeConcern: { w: "majority" } }).select(OWNER_TALENT_FIELDS);
+    }, { $set: updates, $inc: { portfolioShareRevision: 1 } }, { new: true, runValidators: true, context: "query", omitUndefined: true, writeConcern: { w: "majority" } }).select(OWNER_TALENT_FIELDS);
     if (!talent) throw Object.assign(avatarError("Your profile picture changed in another session. Reload before replacing it.", 409), { definiteAvatarFailure: true });
     return matches(talent, asset) ? { talent } : { pending: true };
   } catch (error) {

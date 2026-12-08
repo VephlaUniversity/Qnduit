@@ -7,6 +7,7 @@ import {
   verifyCustomDomain,
   disconnectCustomDomain,
   getPublicTalentByDomain,
+  getPublicTalentMetadataByDomain,
   getPublicTalentCvByDomain,
 } from "../controllers/talentCustomDomainController.js";
 
@@ -14,6 +15,7 @@ const router = express.Router();
 
 // Public custom-domain portfolio endpoints.
 router.get("/public-domain", getPublicTalentByDomain);
+router.get("/public-domain/metadata", getPublicTalentMetadataByDomain);
 router.get("/public-domain/cvs/:cvId", getPublicTalentCvByDomain);
 
 // Authenticated talent domain-management endpoints.

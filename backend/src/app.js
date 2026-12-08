@@ -105,7 +105,7 @@ app.use(
 );
 
 app.use(helmet());
-app.use(morgan("dev"));
+app.use(morgan("dev", { skip: req => /^\/api\/talents\/unlisted(?:\/|$)/i.test(req.path) }));
 
 app.use("/api", createApiRateLimits());
 

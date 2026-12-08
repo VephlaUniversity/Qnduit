@@ -1,6 +1,6 @@
 import { talentLocation } from "./talentLocation.js";
 import { hasPortfolioAppearanceAccess, resolvePublicPortfolioLayout, isPortfolioFont, isPortfolioTheme, normalizePortfolioColor, portfolioThemeBackground, portfolioThemeColors } from "./portfolioAppearance.js";
-import { ownedPortfolioCover } from "../config/portfolioCover.js";
+import { ownedPortfolioCover, PORTFOLIO_SOCIAL_IMAGE_FOLDER } from "../config/portfolioCover.js";
 import { normalizePortfolioCaseStudy, portfolioOverview } from "./portfolioCaseStudy.js";
 import {
   publicPortfolioEngagement,
@@ -64,6 +64,8 @@ export function portfolioCoverImage(cover) {
     ? { url, width: cover.width, height: cover.height } : null;
 }
 export const publicPortfolioCover = (cover, owner) => ownedPortfolioCover(cover, owner) ? portfolioCoverImage(cover) : null;
+export const publicPortfolioSocialImage = (image, owner) =>
+  ownedPortfolioCover(image, owner, PORTFOLIO_SOCIAL_IMAGE_FOLDER) ? portfolioCoverImage(image) : null;
 export const resolvePortfolioCover = (appearance, status, owner) =>
   hasPortfolioAppearanceAccess(status) ? publicPortfolioCover(appearance?.cover, owner) : null;
 

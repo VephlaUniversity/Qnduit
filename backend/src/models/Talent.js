@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import bcrypt from "bcrypt";
 import { portfolioCaseStudyFields } from "./portfolioCaseStudyFields.js";
-import { PORTFOLIO_FONTS, PORTFOLIO_THEMES, isPortfolioLayout } from "../utils/portfolioAppearance.js";
+import { PORTFOLIO_FONTS, PORTFOLIO_SHARE_TEXT_LIMITS, PORTFOLIO_THEMES, isPortfolioLayout } from "../utils/portfolioAppearance.js";
 import {
   PORTFOLIO_AVAILABILITY_VALUES,
 } from "../constants/portfolioEngagement.js";
@@ -90,6 +90,13 @@ const portfolioEngagementSchema = new mongoose.Schema(
   },
   { _id: false }
 );
+
+const portfolioImageSchema = new mongoose.Schema({
+  url: { type: String, required: true, maxlength: 2048 },
+  public_id: { type: String, required: true },
+  width: { type: Number, required: true, min: 1, max: 2400 },
+  height: { type: Number, required: true, min: 1, max: 2400 },
+}, { _id: false });
 
 const talentSchema = new mongoose.Schema(
   {
@@ -246,20 +253,19 @@ const talentSchema = new mongoose.Schema(
       trim: true,
     },
 
+    portfolioShareRevision: { type: Number, min: 0 },
     portfolioAppearance: {
       type: new mongoose.Schema({
+        title: { type: String, trim: true, maxlength: PORTFOLIO_SHARE_TEXT_LIMITS.title },
+        allowSearchIndexing: Boolean,
+        description: { type: String, trim: true, maxlength: PORTFOLIO_SHARE_TEXT_LIMITS.description },
         theme: { type: String, enum: PORTFOLIO_THEMES.map(theme => theme.id) },
         primaryColor: { type: String, match: /^#[0-9a-f]{6}$/ },
         secondaryColor: { type: String, match: /^#[0-9a-f]{6}$/ },
         backgroundColor: { type: String, match: /^#[0-9a-f]{6}$/ },
-        cover: {
-          type: new mongoose.Schema({
-            url: { type: String, required: true, maxlength: 2048 },
-            public_id: { type: String, required: true },
-            width: { type: Number, required: true, min: 1, max: 2400 },
-            height: { type: Number, required: true, min: 1, max: 2400 },
-          }, { _id: false }), default: undefined,
-        },
+        cover: { type: portfolioImageSchema, default: undefined },
+        socialImage: { type: portfolioImageSchema, default: undefined },
+        socialImageVersion: { type: Number, min: 0 },
         // Validate the complete optional object before any schema casting or key stripping.
         layout: { type: mongoose.Schema.Types.Mixed, default: undefined, validate: isPortfolioLayout },
         coverVersion: { type: Number, min: 0 },

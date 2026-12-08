@@ -196,6 +196,97 @@ All paths below start with `/api`. `Public` means no route-level login; individu
 | `GET`, `POST /admin/posted-jobs`; `GET`, `PATCH`, `DELETE /admin/posted-jobs/:source/:id`; `PATCH /admin/posted-jobs/:source/:id/status`, `/admin/posted-jobs/:source/:id/flag`                                          | A                                    | Separate Admin jobs; source identifies Admin job records                        |
 | `GET /admin/subscriptions/stats`, `/admin/subscriptions`, `/admin/subscriptions/:type/:id`; `GET`, `POST /admin/subscriptions/:role/:accountId/{invoice-email,cancel,downgrade}`                                         | A                                    | Subscription records, previews and actions                                      |
 
+For authenticated Talent, `GET /talents/portfolio-appearance` and successful
+`PUT /talents/portfolio-appearance` return optional `title` and `description` in
+`portfolioAppearance`. Unset fields return `null`. PUT accepts either field
+independently, trims text, and clears the field for `null` or blank text.
+Omitted fields retain their current values. Title and description limits are
+100 and 160 characters respectively. Invalid input returns 400. Writes require
+the existing Public Listing entitlement, including eligible no-charge
+subscriptions, and return 403 without it.
+
+Appearance GET and PUT responses also include `socialImage` (public
+`{ url, width, height }` or `null`) and `socialImageVersion` (initially 0).
+`PUT /talents/portfolio-appearance/social-image` accepts one multipart
+`socialImage` JPG or PNG up to 5 MiB, 16 megapixels and 8192 pixels per side.
+`DELETE /talents/portfolio-appearance/social-image` removes it. Both require
+an authenticated eligible Talent owner and an `If-Match` header containing
+the quoted current version. A missing or invalid version returns 428 and a
+stale version returns 409. A confirmed change returns the image and the
+incremented version. After `SOCIAL_IMAGE_SAVE_PENDING`, reload the appearance
+before retrying. Social image mutations preserve the cover and sharing text.
+
+Appearance GET and PUT responses include `allowSearchIndexing` (boolean).
+PUT accepts `false` to request exclusion or `true` to allow indexing, and
+returns 400 for non-boolean values. Omitting the field preserves the saved
+choice. Existing portfolios with no setting keep their current behavior and
+return `true`. The same Public Listing write requirement applies. A saved
+opt-out continues after eligibility ends and leaves publication unchanged.
+
+#### Public portfolio metadata for the Cloudflare Worker
+
+Send an unauthenticated `GET /api/talents/public/:username/metadata` to the
+QNDUIT API origin, with the username URL-encoded. The local Vite HTML handler
+uses this same route. A published portfolio returns `200` and the following
+shape. This example uses synthetic values.
+
+```json
+{
+  "noindex": true,
+  "title": "Example portfolio",
+  "description": "Selected projects and case studies.",
+  "imageUrl": "https://images.example.com/portfolio-preview.webp"
+}
+```
+
+`title` and `description` always resolve to strings. Missing overrides and
+ineligible accounts use the QNDUIT title and description from the site’s
+default document metadata. `imageUrl` is an approved public image URL or
+`null` when no image applies. QNDUIT has no default social image. Resolve an
+allowed root-relative image path against the public portfolio origin before
+writing `og:image`. Escape text and attribute values when inserting them into
+the document.
+
+`noindex` is a boolean. A saved opt-out remains effective after paid expiry
+and the metadata response includes `X-Robots-Tag: noindex` when it applies.
+Expired paid eligibility uses the default title and description and returns
+`imageUrl: null` while the portfolio remains published. Hidden, unpublished
+and unknown portfolios return `404` with `{"message":"Public profile not found."}`.
+The endpoint sends `Cache-Control: private, no-store` on both outcomes.
+
+The public portfolio data API and the active custom-domain equivalents under
+`/talents/custom-domain/public-domain` keep their existing access rules and
+apply the same indexing preference. The Worker must emit the directive on
+the initial HTML response. If a hosted sitemap lists portfolios, exclude
+opted-out portfolios there too.
+
+Portfolio version unlisted links use these endpoints:
+
+| Method and path | Access | Result |
+| --- | --- | --- |
+| `POST /talents/portfolio-versions/:id/unlisted-link` | Eligible Talent owner | `201` and `{ success, path }`. Creates or replaces the link for one saved draft or published version. A visible main portfolio is required. Copy the returned path at creation. |
+| `DELETE /talents/portfolio-versions/:id/unlisted-link` | Eligible Talent owner | `204` for an owned version. Revocation is idempotent. |
+| `GET /talents/unlisted/:token` | Public | `200` with the selected version or `404` when unavailable. HEAD uses the same access decision. |
+
+Owner requests use the existing Public Listing entitlement. Ineligible owners
+receive `403` and foreign or missing versions return `404`. Creation can
+return `409` if the main portfolio is unavailable or the version changed
+during generation. Link creation preserves the version’s public publication
+status. Tokens are opaque bearer credentials and only their hashes are
+stored. A link expires by the end of the subscription period in which it
+was generated. Revoked, edited, hidden and expired links return `404` from
+both the page and the API. Edits to shared content invalidate prior links at
+commit, including profile, resume and project saves, main project selection,
+appearance, engagement, and published credibility content.
+
+The frontend path is `/portfolio-share/view/:token`. Local Vite checks the
+public API before serving the SPA shell and sends `Cache-Control: private,
+no-store`, `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`.
+Production cPanel needs a dynamic route before its SPA fallback that uses
+the same API access decision and returns the same status and headers.
+Keep this path out of listings, sitemaps, shared caches and access logs.
+The current static rewrite alone cannot enforce the page’s HTTP status.
+
 For example, a Talent applying to an Admin job sends `POST /api/applications/apply` with a bearer token and JSON `{"jobId":"<job-id>","source":"admin"}`. Successful creation returns an application object; invalid identity, source or eligibility is rejected. Error responses generally include a `message` and may include `success: false`; exact statuses and payloads vary by controller. Do not infer unrestricted access from an endpoint's name.
 
 ## Blog API
