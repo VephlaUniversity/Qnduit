@@ -14,6 +14,7 @@ import { API_BASE_URL } from "../utils/api";
 import { friendlyError } from "../utils/userMessage";
 import { useTalentSubscription } from "../hooks/useTalentSubscription";
 import { planFromUrl } from "../utils/planChoice";
+import PortfolioQrCode from "./portfolio/PortfolioQrCode";
 import UserSubscriptionCancellation from "../subscriptions/UserSubscriptionCancellation";
 
 export const TalentMyPlan = () => {
@@ -115,6 +116,8 @@ export const TalentMyPlan = () => {
   const portfolioUrl = publicPortfolio?.status === "published" && typeof publicPortfolio.url === "string"
     && /^\/[^/?#\\\s]+$/.test(publicPortfolio.url) ? publicPortfolio.url : null;
 
+  const shareUrl = portfolioUrl ? new URL(portfolioUrl, window.location.origin).href : null;
+
   return (
     <div className="p-4 md:p-6 lg:p-8">
       <div className="flex items-center gap-3 mb-8">
@@ -173,11 +176,12 @@ export const TalentMyPlan = () => {
               </button>
               {settingUp && <p role="status" className="mt-2 text-sm text-gray-400">Setting up your portfolio username...</p>}
             </div>}
-            {portfolioUrl && (
-              <a href={portfolioUrl} target="_blank" rel="noopener noreferrer" className="text-blue-400 break-all inline-block mt-2">
-                {window.location.origin}{portfolioUrl}
+            {shareUrl && (
+              <a href={shareUrl} target="_blank" rel="noopener noreferrer" className="text-blue-400 break-all inline-block mt-2">
+                {shareUrl}
               </a>
             )}
+            {live && actor && token && shareUrl && <PortfolioQrCode key={`${actor}:${shareUrl}`} url={shareUrl} />}
           </div>
 
           <TalentPlans

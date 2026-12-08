@@ -8,6 +8,7 @@ import {
   deleteCloudflareHostname,
 } from "../services/cloudflareSaasService.js";
 import Talent from "../models/Talent.js";
+import { getPublicPortfolioMetadata } from "./portfolio/appearance/publicPortfolioMetadataController.js";
 import { getPublicTalentProfile } from "./talentController.js";
 import { getPublicTalentCv } from "./publicTalentCvController.js";
 
@@ -115,8 +116,9 @@ async function resolveRequestingTalent(req) {
   return talent;
 }
 
-// GET /api/talents/public-domain
-export const getPublicTalentByDomain = async (req, res, next) => {
+const publicPortfolioByDomain = handler => async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  res.vary("Origin");
   try {
     const talent = await resolveRequestingTalent(req);
 
@@ -129,13 +131,16 @@ export const getPublicTalentByDomain = async (req, res, next) => {
 
     req.params.username = talent.username;
 
-    return getPublicTalentProfile(req, res, next);
+    return handler(req, res, next);
   } catch (error) {
     return next(error);
   }
 };
 
-// GET /api/talents/public-domain/cvs/:cvId
+export const getPublicTalentByDomain = publicPortfolioByDomain(getPublicTalentProfile);
+export const getPublicTalentMetadataByDomain = publicPortfolioByDomain(getPublicPortfolioMetadata);
+
+// GET /api/talents/custom-domain/public-domain/cvs/:cvId
 export const getPublicTalentCvByDomain = async (req, res, next) => {
   try {
     const talent = await resolveRequestingTalent(req);

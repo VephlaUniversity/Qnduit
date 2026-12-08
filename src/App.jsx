@@ -134,6 +134,7 @@ const AppContent = () => {
       !reservedRoutes.has(location.pathname)) ||
     /^\/[^/]+\/cv\/[^/]+\/?$/.test(location.pathname) ||
     isPublicTalentPortfolioVersion ||
+    /^\/portfolio-share\/view\/[^/]+\/?$/.test(location.pathname) ||
     isPublicTestimonialRequest;
 
   const isAuthPage = location.pathname.startsWith("/external-apply/") ||
@@ -222,6 +223,8 @@ const AppContent = () => {
             path="/:username/:slug"
             element={<PublicTalentPortfolioVersion />}
           />
+          <Route path="/portfolio-share/view" element={<NotFound />} />
+          <Route path="/portfolio-share/view/:token" element={<PublicTalentPortfolioVersion />} />
           <Route path="/:username" element={<PublicTalentProfile />} />
           {/* SignIn/SignUp */}
           <Route path="/talent-signup" element={<TalentSignup />} />

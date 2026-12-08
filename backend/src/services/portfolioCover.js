@@ -15,15 +15,16 @@ export async function processPortfolioCover(file) {
     return { buffer: result.data, width: result.info.width, height: result.info.height };
   } catch { throw coverFailure("This cover could not be processed. Choose an intact JPG or PNG."); }
 }
-export const portfolioCoverStorage = {
+export const createPortfolioImageStorage = (folder = PORTFOLIO_COVER_FOLDER) => ({
   async upload(processed, owner, track) {
     const asset = await uploadPortfolioAsset({ buffer: processed.buffer },
-      { owner, folder: PORTFOLIO_COVER_FOLDER }, track);
+      { owner, folder }, track);
     return { ...asset, width: processed.width, height: processed.height };
   },
   async cleanup(asset) {
-    if (!asset?.public_id?.startsWith(`${PORTFOLIO_COVER_FOLDER}/`)) return;
+    if (!asset?.public_id?.startsWith(`${folder}/`)) return;
     try { await cloudinary.uploader.destroy(asset.public_id, { resource_type: "image", invalidate: true, timeout: 10000 }); }
     catch { console.warn("An unused portfolio cover could not be cleaned up."); }
   },
-};
+});
+export const portfolioCoverStorage = createPortfolioImageStorage();

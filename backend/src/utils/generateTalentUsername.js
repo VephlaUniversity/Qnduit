@@ -2,6 +2,8 @@ import Talent from "../models/Talent.js";
 
 const MAX_USERNAME_LENGTH = 160;
 // Keep aligned with the top-level routes in src/App.jsx and public asset paths.
+export const isReservedTalentUsername = username => RESERVED_USERNAMES.has(username);
+
 const RESERVED_USERNAMES = new Set([
   "talents", "employers", "pricing", "how-it-works", "contact", "about-us",
   "blog", "privacy-policy", "terms-of-service", "testimonials", "find-talents",
@@ -30,7 +32,7 @@ export const generateTalentUsername = async (
   const queryOptions = session ? { session } : {};
 
   while (
-    RESERVED_USERNAMES.has(username) || await Talent.exists({
+    isReservedTalentUsername(username) || await Talent.exists({
       username,
       ...(excludeId ? { _id: { $ne: excludeId } } : {}),
     }).setOptions(queryOptions)

@@ -1,3 +1,4 @@
+import { editSharedPortfolio } from "../services/portfolioShareRevision.js";
 
 import { createHash, randomBytes } from "node:crypto";
 
@@ -581,7 +582,7 @@ export const approvePortfolioTestimonial = async (req, res, next) => {
       });
     }
 
-    const testimonial = await TalentTestimonial.findOneAndUpdate(
+    const testimonial = await editSharedPortfolio(req.user._id, session => TalentTestimonial.findOneAndUpdate(
       {
         _id: req.params.id,
         talent: req.user._id,
@@ -601,7 +602,7 @@ export const approvePortfolioTestimonial = async (req, res, next) => {
       .select(
         "_id authorName authorRole authorCompany authorEmail relationship relationshipOther testimonial status createdAt approvedAt rejectedAt"
       )
-      .lean();
+      .session(session).lean());
 
     if (!testimonial) {
       return res.status(404).json({
@@ -637,7 +638,7 @@ export const rejectPortfolioTestimonial = async (req, res, next) => {
       });
     }
 
-    const testimonial = await TalentTestimonial.findOneAndUpdate(
+    const testimonial = await editSharedPortfolio(req.user._id, session => TalentTestimonial.findOneAndUpdate(
       {
         _id: req.params.id,
         talent: req.user._id,
@@ -657,7 +658,7 @@ export const rejectPortfolioTestimonial = async (req, res, next) => {
       .select(
         "_id authorName authorRole authorCompany authorEmail relationship relationshipOther testimonial status createdAt approvedAt rejectedAt"
       )
-      .lean();
+      .session(session).lean());
 
     if (!testimonial) {
       return res.status(404).json({
@@ -693,10 +694,10 @@ export const deletePortfolioTestimonial = async (req, res, next) => {
       });
     }
 
-    const testimonial = await TalentTestimonial.findOneAndDelete({
+    const testimonial = await editSharedPortfolio(req.user._id, session => TalentTestimonial.findOneAndDelete({
       _id: req.params.id,
       talent: req.user._id,
-    });
+    }).session(session));
 
     if (!testimonial) {
       return res.status(404).json({
@@ -782,9 +783,12 @@ export const createPortfolioCredential = async (req, res, next) => {
       });
     }
 
-    const credential = await TalentCredential.create({
-      talent: req.user._id,
-      ...normalized.value,
+    const credential = await editSharedPortfolio(req.user._id, async session => {
+      const [created] = await TalentCredential.create([{
+        talent: req.user._id,
+        ...normalized.value,
+      }], { session });
+      return created;
     });
 
     return res.status(201).json({
@@ -865,7 +869,7 @@ export const updatePortfolioCredential = async (req, res, next) => {
       });
     }
 
-    const credential = await TalentCredential.findOneAndUpdate(
+    const credential = await editSharedPortfolio(req.user._id, session => TalentCredential.findOneAndUpdate(
       {
         _id: req.params.id,
         talent: req.user._id,
@@ -881,7 +885,7 @@ export const updatePortfolioCredential = async (req, res, next) => {
       .select(
         "_id type title issuingOrganization description issueDate expiryDate credentialId verificationUrl status createdAt updatedAt"
       )
-      .lean();
+      .session(session).lean());
 
     if (!credential) {
       return res.status(404).json({
@@ -917,10 +921,10 @@ export const deletePortfolioCredential = async (req, res, next) => {
       });
     }
 
-    const credential = await TalentCredential.findOneAndDelete({
+    const credential = await editSharedPortfolio(req.user._id, session => TalentCredential.findOneAndDelete({
       _id: req.params.id,
       talent: req.user._id,
-    });
+    }).session(session));
 
     if (!credential) {
       return res.status(404).json({

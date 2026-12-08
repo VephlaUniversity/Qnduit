@@ -1,4 +1,6 @@
 // IDs are shared by owner validation, public resolution and the dashboard.
+export const PORTFOLIO_SHARE_TEXT_LIMITS = Object.freeze({ title: 100, description: 160 });
+
 export const PORTFOLIO_THEMES = Object.freeze([
   { id: "minimalist", label: "Minimalist" },
   { id: "creative", label: "Creative" },

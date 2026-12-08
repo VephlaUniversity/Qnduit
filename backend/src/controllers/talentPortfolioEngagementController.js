@@ -87,6 +87,7 @@ export const updatePortfolioEngagement = async (req, res, next) => {
         $set: {
           portfolioEngagement: normalized.value,
         },
+        $inc: { portfolioShareRevision: 1 },
       },
       {
         new: true,
