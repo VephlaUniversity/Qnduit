@@ -1,9 +1,10 @@
+import { getPublicPortfolioMetadata } from "../controllers/portfolio/appearance/publicPortfolioMetadataController.js";
 import { getPortfolioPreview } from "../controllers/portfolio/appearance/portfolioPreviewController.js";
 import { ingestPortfolioEvent, getPortfolioAnalytics } from "../controllers/portfolio/portfolioAnalyticsController.js";
 import { getPublicTalentCv } from "../controllers/publicTalentCvController.js";
 import { getPortfolioAppearance, putPortfolioAppearance } from "../controllers/portfolio/appearance/portfolioAppearanceController.js";
-import { requirePaidCoverOwner, putPortfolioCover, deletePortfolioCover } from "../controllers/portfolio/appearance/portfolioCoverController.js";
-import { portfolioCoverUpload } from "../middleware/portfolioCoverUpload.js";
+import { requirePaidCoverOwner, putPortfolioCover, deletePortfolioCover, requirePaidSocialImageOwner, putPortfolioSocialImage, deletePortfolioSocialImage } from "../controllers/portfolio/appearance/portfolioCoverController.js";
+import { portfolioCoverUpload, portfolioSocialImageUpload } from "../middleware/portfolioCoverUpload.js";
 import express from "express";
 import {
   registerTalent,
@@ -36,6 +37,9 @@ import {
   unpublishTalentPortfolioVersion,
   deleteTalentPortfolioVersion,
   getPublicTalentPortfolioVersion,
+  createUnlistedPortfolioLink,
+  revokeUnlistedPortfolioLink,
+  getUnlistedPortfolioVersion,
   getTalentPortfolioDisplay,
   updateTalentPortfolioDisplay,
 } from "../controllers/talentPortfolioVersionController.js";
@@ -62,6 +66,9 @@ router.get("/portfolio-appearance", protect, authorize("talent"), getPortfolioAp
 router.put("/portfolio-appearance", protect, authorize("talent"), putPortfolioAppearance);
 router.put("/portfolio-appearance/cover", protect, authorize("talent"), requirePaidCoverOwner, portfolioCoverUpload, putPortfolioCover);
 router.delete("/portfolio-appearance/cover", protect, authorize("talent"), requirePaidCoverOwner, deletePortfolioCover);
+
+router.put("/portfolio-appearance/social-image", protect, authorize("talent"), requirePaidSocialImageOwner, portfolioSocialImageUpload, putPortfolioSocialImage);
+router.delete("/portfolio-appearance/social-image", protect, authorize("talent"), requirePaidSocialImageOwner, deletePortfolioSocialImage);
 
 router.get("/portfolio-analytics", protect, authorize("talent"), getPortfolioAnalytics);
 router.post("/public/:username/events", express.json({ limit: "2kb" }), ingestPortfolioEvent);
@@ -120,7 +127,11 @@ router.get("/public", listPublicTalents);
 
 router.get("/public/:username/cvs/:cvId", getPublicTalentCv);
 router.get("/public/:username/cvs/:cvId/file", getPublicTalentCv);
+router.get("/public/:username/metadata", getPublicPortfolioMetadata);
 router.get("/public/:username", getPublicTalentProfile);
+router.get("/unlisted/:token", getUnlistedPortfolioVersion);
+router.post("/portfolio-versions/:id/unlisted-link", protect, authorize("talent"), createUnlistedPortfolioLink);
+router.delete("/portfolio-versions/:id/unlisted-link", protect, authorize("talent"), revokeUnlistedPortfolioLink);
 
 // Paid Talent portfolio engagement settings
 router.get(

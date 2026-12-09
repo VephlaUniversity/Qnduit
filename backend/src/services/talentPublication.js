@@ -5,7 +5,7 @@ import { resolveSubscriptionStatus } from "./subscriptionStatus.js";
 export async function resolveTalentPublication(accountId, now = new Date()) {
   const [talent, subscriptionStatus] = await Promise.all([
     Talent.findById(accountId).select(
-      "username isVerified accountStatus showProfile publicProfileEnabled selectedPlan paymentStatus"
+      "username isVerified accountStatus showProfile publicProfileEnabled selectedPlan paymentStatus portfolioAppearance.allowSearchIndexing"
     ).lean(),
     resolveSubscriptionStatus({ accountId, role: "talent", now }),
   ]);
@@ -38,6 +38,7 @@ export async function resolveTalentPublication(accountId, now = new Date()) {
       status: portfolioPublished ? "published" : "unavailable",
       reason: portfolioReason,
       url: portfolioPublished ? `/${encodeURIComponent(talent.username.trim())}` : null,
+      noindex: talent?.portfolioAppearance?.allowSearchIndexing === false,
       requiresQnduitBranding: !subscriptionStatus.eligibility.talentPublicProfile,
     },
     publicProfile: {

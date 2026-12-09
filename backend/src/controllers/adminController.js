@@ -212,7 +212,8 @@ export const updateTalentStatus = async (req, res) => {
     const talent = await Talent.findByIdAndUpdate(
       id,
       {
-        accountStatus: status,
+        $set: { accountStatus: status },
+        $inc: { portfolioShareRevision: 1 },
       },
       {
         new: true,

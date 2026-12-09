@@ -11,6 +11,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useToast } from "../hooks/useToast";
 import { browserSessions } from "../utils/requestSafety";
 import { API_BASE_URL } from "../utils/api";
+import PortfolioUnlistedLink from "./portfolio/PortfolioUnlistedLink";
 import { friendlyError } from "../utils/userMessage";
 
 import {
@@ -1141,9 +1142,9 @@ export default function TalentPortfolioVersions() {
                         </p>
                       )}
 
-                      <p className="mt-2 break-all text-xs text-gray-500">
-                        https://qnduit.com/{user?.username || "your-username"}/{version.slug}
-                      </p>
+                      {version.sharePath && <p className="mt-2 break-all text-xs text-gray-500">
+                        {window.location.origin}{version.sharePath}
+                      </p>}
                     </div>
 
                     <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs ${
@@ -1245,6 +1246,8 @@ export default function TalentPortfolioVersions() {
                       Delete
                     </button>
                   </div>
+                  <PortfolioUnlistedLink key={`${ownerKey}:${version.id}:${version.updatedAt}`}
+                    versionId={version.id} options={options} currentOwner={currentOwner} />
                 </article>
               ))}
             </div>

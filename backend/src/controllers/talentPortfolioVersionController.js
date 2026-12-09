@@ -1,5 +1,7 @@
 
 import mongoose from "mongoose";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { editSharedPortfolio, portfolioRevisionFields, portfolioShareRevision } from "../services/portfolioShareRevision.js";
 
 import Talent from "../models/Talent.js";
 import Resume from "../models/Resume.js";
@@ -329,7 +331,7 @@ export const updateTalentPortfolioVersion = async (req, res, next) => {
     const version = await TalentPortfolioVersion.findOne({
       _id: new mongoose.Types.ObjectId(id),
       talent: req.user._id,
-    });
+    }).select("+unlistedLink");
 
     if (!version) return versionNotFound(res);
 
@@ -369,6 +371,8 @@ export const updateTalentPortfolioVersion = async (req, res, next) => {
     }
 
     version.set(value);
+    version.unlistedRevision = randomUUID();
+    version.set("unlistedLink", undefined);
     await version.save();
 
     const talent = await Talent.collection.findOne(
@@ -414,7 +418,7 @@ export const publishTalentPortfolioVersion = async (req, res, next) => {
     const version = await TalentPortfolioVersion.findOne({
       _id: new mongoose.Types.ObjectId(id),
       talent: req.user._id,
-    });
+    }).select("+unlistedLink");
 
     if (!version) return versionNotFound(res);
 
@@ -480,6 +484,8 @@ export const publishTalentPortfolioVersion = async (req, res, next) => {
     version.status = "published";
     version.publishedAt = version.publishedAt || new Date();
 
+    version.unlistedRevision = randomUUID();
+    version.set("unlistedLink", undefined);
     await version.save();
 
     return res.json({
@@ -512,13 +518,15 @@ export const unpublishTalentPortfolioVersion = async (req, res, next) => {
     const version = await TalentPortfolioVersion.findOne({
       _id: new mongoose.Types.ObjectId(id),
       talent: req.user._id,
-    });
+    }).select("+unlistedLink");
 
     if (!version) return versionNotFound(res);
 
     version.status = "draft";
     version.publishedAt = null;
 
+    version.unlistedRevision = randomUUID();
+    version.set("unlistedLink", undefined);
     await version.save();
 
     const talent = await Talent.collection.findOne(
@@ -620,108 +628,199 @@ export const getPublicTalentPortfolioVersion = async (req, res, next) => {
       });
     }
 
-    const [resume, testimonials, credentials] = await Promise.all([
-        Resume.findOne({
-            talent: talent._id,
-        })
-            .select(PUBLIC_RESUME_FIELDS)
-            .lean(),
-
-        TalentTestimonial.find({
-            talent: talent._id,
-            status: "approved",
-        })
-            .select(
-            "authorName authorRole authorCompany relationship relationshipOther testimonial status"
-            )
-            .sort({ createdAt: -1, _id: -1 })
-            .limit(30)
-            .lean(),
-
-        TalentCredential.find({
-            talent: talent._id,
-            status: "published",
-        })
-            .select(
-            "type title issuingOrganization description issueDate expiryDate credentialId verificationUrl status"
-            )
-            .sort({ issueDate: -1, createdAt: -1 })
-            .limit(50)
-            .lean(),
-    ]);
-
-    // Resolve only the content explicitly selected for this version.
-    // Empty selection arrays intentionally produce empty sections.
-    const resolvedContent = resolvePortfolioVersionContent({
-      talent,
-      resume,
-      ownerId: talent._id,
-      selectedProjects: version.selectedProjects || [],
-      selectedSkills: version.selectedSkills || [],
-      selectedExperience: version.selectedExperience || [],
-      selectedEducation: version.selectedEducation || [],
-    });
-
-    const subscriptionStatus = publication.subscriptionStatus;
-
-    const publicTalent = publicTalentProfileDto(
-      resolvedContent.talent,
-      resolvedContent.resume,
-      {
-        subscriptionStatus,
-        theme: resolvePortfolioTheme(
-          talent.portfolioAppearance?.theme,
-          subscriptionStatus
-        ),
-        colors: resolvePortfolioColors(
-          talent.portfolioAppearance,
-          subscriptionStatus
-        ),
-        font: resolvePortfolioFont(
-          talent.portfolioAppearance,
-          subscriptionStatus
-        ),
-        backgroundColor: resolvePortfolioBackground(
-          talent.portfolioAppearance,
-          subscriptionStatus
-        ),
-        cover: resolvePortfolioCover(
-          talent.portfolioAppearance,
-          subscriptionStatus,
-          talent._id
-        ),
-        paidPortfolio: true,
-        preserveProjectRows: true,
-        testimonials,
-        credentials,
-        analyticsKey: analyticsProjectKey,
-
-        projectKey: (source, row) =>
-          resolvedContent.projectKeyByRow.get(row) ||
-          `unavailable:${source}`,
-      }
-    );
-
-    return res.status(200).json({
-      success: true,
-      talent: {
-        ...publicTalent,
-        portfolioVersion: {
-          title: version.title,
-          targetRole: version.targetRole,
-          introduction: version.introduction,
-          projectKeys: resolvedContent.projectKeys,
-        },
-        analyticsPolicy: publicAnalyticsPolicy(),
-        requiresQnduitBranding:
-          publication.publicPortfolio.requiresQnduitBranding,
-        cvs: [],
-      },
-    });
+    return res.json({ success: true, talent: await loadVersionTalent(talent, publication, version) });
   } catch (error) {
     next(error);
   }
 };
+
+async function loadVersionTalent(talent, publication, version, unlisted = false) {
+  const [resume, testimonials, credentials] = await Promise.all([
+    Resume.findOne({ talent: talent._id }).select(PUBLIC_RESUME_FIELDS).lean(),
+    TalentTestimonial.find({ talent: talent._id, status: "approved" })
+      .select("authorName authorRole authorCompany relationship relationshipOther testimonial status")
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(30)
+      .lean(),
+    TalentCredential.find({ talent: talent._id, status: "published" })
+      .select("type title issuingOrganization description issueDate expiryDate credentialId verificationUrl status")
+      .sort({ issueDate: -1, createdAt: -1, _id: -1 })
+      .limit(50)
+      .lean(),
+  ]);
+
+  // Empty selections intentionally produce empty sections.
+  const resolvedContent = resolvePortfolioVersionContent({
+    talent,
+    resume,
+    ownerId: talent._id,
+    selectedProjects: version.selectedProjects || [],
+    selectedSkills: version.selectedSkills || [],
+    selectedExperience: version.selectedExperience || [],
+    selectedEducation: version.selectedEducation || [],
+  });
+
+  const subscriptionStatus = publication.subscriptionStatus;
+
+  const publicTalent = publicTalentProfileDto(
+    unlisted ? { ...resolvedContent.talent, portfolioEngagement: null } : resolvedContent.talent,
+    resolvedContent.resume,
+    {
+      subscriptionStatus,
+      theme: resolvePortfolioTheme(
+        talent.portfolioAppearance?.theme,
+        subscriptionStatus
+      ),
+      colors: resolvePortfolioColors(
+        talent.portfolioAppearance,
+        subscriptionStatus
+      ),
+      font: resolvePortfolioFont(
+        talent.portfolioAppearance,
+        subscriptionStatus
+      ),
+      backgroundColor: resolvePortfolioBackground(
+        talent.portfolioAppearance,
+        subscriptionStatus
+      ),
+      cover: resolvePortfolioCover(
+        talent.portfolioAppearance,
+        subscriptionStatus,
+        talent._id
+      ),
+      paidPortfolio: true,
+      preserveProjectRows: true,
+      testimonials,
+      credentials,
+      analyticsKey: unlisted ? undefined : analyticsProjectKey,
+
+      projectKey: (source, row) =>
+        resolvedContent.projectKeyByRow.get(row) ||
+        `unavailable:${source}`,
+    }
+  );
+
+  return {
+    ...publicTalent,
+    portfolioVersion: {
+      title: version.title,
+      targetRole: version.targetRole,
+      introduction: version.introduction,
+      projectKeys: resolvedContent.projectKeys,
+    },
+    ...(!unlisted && { analyticsPolicy: publicAnalyticsPolicy() }),
+    requiresQnduitBranding:
+      publication.publicPortfolio.requiresQnduitBranding,
+    cvs: [],
+  };
+}
+
+const unlistedToken = /^[A-Za-z0-9_-]{43}$/;
+const linkHash = token => createHash("sha256").update(token).digest("hex");
+const unlistedFields = `${PUBLIC_TALENT_FIELDS} ${portfolioRevisionFields}`;
+
+function privateLinkResponse(res) {
+  res.set({
+    "Cache-Control": "private, no-store",
+    "X-Robots-Tag": "noindex",
+    "Referrer-Policy": "no-referrer",
+  });
+}
+
+async function findShareableOwner(username, owner) {
+  const published = await findPublishedPortfolio(username, unlistedFields);
+  return published?.publication.subscriptionStatus.eligibility.talentPublicProfile === true
+    && String(published.talent._id) === String(owner) ? published : null;
+}
+
+export async function createUnlistedPortfolioLink(req, res, next) {
+  privateLinkResponse(res);
+  try {
+    if (!await requirePaidAccess(req, res)) return;
+    if (!validId(req.params.id)) return versionNotFound(res);
+    const owner = req.user._id;
+    const version = await TalentPortfolioVersion.findOne({ _id: req.params.id, talent: owner })
+      .select("+unlistedRevision").lean();
+    if (!version) return versionNotFound(res);
+
+    const ownerAccount = await Talent.findById(owner).select("username").lean();
+    const published = await findShareableOwner(ownerAccount?.username, owner);
+    if (!published) return res.status(409).json({
+      success: false, message: "Make your main portfolio visible before generating an unlisted link.",
+    });
+
+    const token = randomBytes(32).toString("base64url");
+    const result = await TalentPortfolioVersion.updateOne({
+      _id: version._id, talent: owner, unlistedRevision: version.unlistedRevision ?? null,
+    }, { $set: { unlistedLink: {
+      hash: linkHash(token),
+      ownerRevision: portfolioShareRevision(published.talent),
+      versionRevision: version.unlistedRevision ?? null,
+      expiresAt: new Date(published.publication.subscriptionStatus.expiry),
+    } } }, { timestamps: false, runValidators: true });
+
+    if (result.matchedCount !== 1) return res.status(409).json({
+      success: false, message: "This version changed. Reload it before generating a link.",
+    });
+    return res.status(201).json({ success: true, path: `/portfolio-share/view/${token}` });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function revokeUnlistedPortfolioLink(req, res, next) {
+  privateLinkResponse(res);
+  try {
+    if (!await requirePaidAccess(req, res)) return;
+    if (!validId(req.params.id)) return versionNotFound(res);
+    const result = await TalentPortfolioVersion.updateOne(
+      { _id: req.params.id, talent: req.user._id },
+      { $unset: { unlistedLink: "" } },
+      { timestamps: false },
+    );
+    if (result.matchedCount !== 1) return versionNotFound(res);
+    return res.sendStatus(204);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getUnlistedPortfolioVersion(req, res, next) {
+  privateLinkResponse(res);
+  try {
+    const { token } = req.params;
+    if (!unlistedToken.test(token)) return versionNotFound(res);
+
+    const link = { "unlistedLink.hash": linkHash(token), "unlistedLink.expiresAt": { $gt: new Date() } };
+    const version = await TalentPortfolioVersion.findOne(link).select("+unlistedLink +unlistedRevision").lean();
+    if (!version || (version.unlistedRevision ?? null) !== version.unlistedLink.versionRevision) return versionNotFound(res);
+
+    const owner = await Talent.findById(version.talent).select("username").lean();
+    const published = await findShareableOwner(owner?.username, version.talent);
+    if (!published || portfolioShareRevision(published.talent) !== version.unlistedLink.ownerRevision) {
+      return versionNotFound(res);
+    }
+
+    const talent = await loadVersionTalent(published.talent, published.publication, version, true);
+    // Recheck after reading the related records so a concurrent edit cannot
+    // return updated content through an old link.
+    const current = await findShareableOwner(owner.username, version.talent);
+    if (!current || portfolioShareRevision(current.talent) !== version.unlistedLink.ownerRevision) {
+      return versionNotFound(res);
+    }
+    const linkStillCurrent = await TalentPortfolioVersion.exists({
+      ...link,
+      _id: version._id,
+      "unlistedLink.expiresAt": { $gt: new Date() },
+      unlistedRevision: version.unlistedRevision ?? null,
+    });
+    if (!linkStillCurrent) return versionNotFound(res);
+
+    return res.json({ success: true, talent });
+  } catch (error) {
+    next(error);
+  }
+}
 
 
 // --------------------------------------------------
@@ -821,7 +920,7 @@ export const updateTalentPortfolioDisplay = async (req, res, next) => {
     let display;
 
     try {
-      display = await TalentPortfolioDisplay.findOneAndUpdate(
+      display = await editSharedPortfolio(req.user._id, session => TalentPortfolioDisplay.findOneAndUpdate(
         { talent: req.user._id },
         {
           $set: {
@@ -833,14 +932,15 @@ export const updateTalentPortfolioDisplay = async (req, res, next) => {
           upsert: true,
           runValidators: true,
           setDefaultsOnInsert: true,
+          session,
         }
-      );
+      ));
     } catch (error) {
       // Handle concurrent first-time saves by updating the document
       // created by the competing request.
       if (error.code !== 11000) throw error;
 
-      display = await TalentPortfolioDisplay.findOneAndUpdate(
+      display = await editSharedPortfolio(req.user._id, session => TalentPortfolioDisplay.findOneAndUpdate(
         { talent: req.user._id },
         {
           $set: {
@@ -850,8 +950,9 @@ export const updateTalentPortfolioDisplay = async (req, res, next) => {
         {
           new: true,
           runValidators: true,
+          session,
         }
-      );
+      ));
 
       if (!display) throw error;
     }

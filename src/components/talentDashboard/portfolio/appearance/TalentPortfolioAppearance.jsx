@@ -18,7 +18,7 @@ import { browserSessions } from "../../../utils/requestSafety";
 import { friendlyError } from "../../../utils/userMessage";
 import { portfolioAppearanceDraft } from "../../../utils/portfolioPreview";
 import { portfolioAppearanceRequest } from "../../../utils/portfolioAppearanceApi";
-import { PORTFOLIO_FONTS, PORTFOLIO_THEMES, normalizePortfolioColor, portfolioThemeBackground, portfolioThemeColors } from "../../../../../backend/src/utils/portfolioAppearance.js";
+import { PORTFOLIO_FONTS, PORTFOLIO_SHARE_TEXT_LIMITS, PORTFOLIO_THEMES, normalizePortfolioColor, portfolioThemeBackground, portfolioThemeColors } from "../../../../../backend/src/utils/portfolioAppearance.js";
 
 function AppearanceUpgradeCard() {
   return <div className="relative isolate max-w-3xl overflow-hidden rounded-2xl px-3 py-10 sm:px-8 sm:py-14">
@@ -98,11 +98,15 @@ function ThemePreview({ theme, displayName }) {
 function OwnerThemeSelector({ actor, token, entitlement, displayName }) {
   const groupId = useId();
   const [draft, setDraft] = useState(() => portfolioAppearanceDraft());
-  const { theme, font, layout, ...colors } = draft;
+  const { theme, font, layout, primaryColor, secondaryColor, backgroundColor } = draft;
+  const colors = { primaryColor, secondaryColor, backgroundColor };
   const updateDraft = (field, value) => setDraft(previous => ({ ...previous, [field]: value }));
   const [saved, setSaved] = useState(null);
   const [cover, setCover] = useState({ cover: null, coverVersion: 0 });
   const acceptCover = value => setCover(previous => value.coverVersion >= previous.coverVersion ? { cover: value.cover, coverVersion: value.coverVersion } : previous);
+  const [socialImage, setSocialImage] = useState({ socialImage: null, socialImageVersion: 0 });
+  const acceptSocialImage = value => setSocialImage(previous => value.socialImageVersion >= previous.socialImageVersion
+    ? { socialImage: value.socialImage, socialImageVersion: value.socialImageVersion } : previous);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -116,12 +120,17 @@ function OwnerThemeSelector({ actor, token, entitlement, displayName }) {
   const colorValue = field => colors[field] === null ? null : normalizePortfolioColor(colors[field]) || colors[field];
   const dirty = !samePortfolioLayout(layout, saved?.layout) || (theme || null) !== (saved?.theme ?? null) || font !== (saved?.font ?? null)
     || ["primaryColor", "secondaryColor", "backgroundColor"].some(field => colorValue(field) !== (saved?.[field] ?? null));
+  const sharingPatch = Object.fromEntries(Object.keys(PORTFOLIO_SHARE_TEXT_LIMITS)
+    .map(field => [field, draft[field].trim() || null])
+    .filter(([field, value]) => value !== (saved?.[field] ?? null)));
+  const indexingChanged = draft.allowSearchIndexing !== (saved?.allowSearchIndexing ?? true);
+  const hasChanges = dirty || indexingChanged || Object.keys(sharingPatch).length > 0;
   const invalidColors = ["primaryColor", "secondaryColor", "backgroundColor"].some(field => colors[field] !== null && !normalizePortfolioColor(colors[field]));
 
   useEffect(() => {
     const controller = new AbortController();
     portfolioAppearanceRequest(token, { signal: controller.signal }).then(value => {
-      if (!controller.signal.aborted && browserSessions().some(owner => owner.actor === actor && owner.token === token)) { acceptCover({ cover: value.cover ?? null, coverVersion: value.coverVersion ?? 0 }); setSaved(value); setDraft(portfolioAppearanceDraft(value)); setLoading(false); }
+      if (!controller.signal.aborted && browserSessions().some(owner => owner.actor === actor && owner.token === token)) { acceptCover({ cover: value.cover ?? null, coverVersion: value.coverVersion ?? 0 }); acceptSocialImage(value); setSaved(value); setDraft(portfolioAppearanceDraft(value)); setLoading(false); }
     }).catch(failure => {
       if (!controller.signal.aborted && browserSessions().some(owner => owner.actor === actor && owner.token === token)) { setError(friendlyError(failure, "We couldn't load your saved theme.")); setLoading(false); }
     });
@@ -130,19 +139,20 @@ function OwnerThemeSelector({ actor, token, entitlement, displayName }) {
 
   async function save(event) {
     event.preventDefault();
-    if (!paid || loading || saving || !saved || !dirty || invalidColors || !currentOwner()) return;
+    if (!paid || loading || saving || !saved || !hasChanges || invalidColors || !currentOwner()) return;
     const controller = new AbortController();
     saveRequest.current = controller;
     setSaving(true); setError(""); if (saveToast.current !== null) toast.dismiss(saveToast.current);
     try {
-      const patch = {};
+      const patch = { ...sharingPatch };
+      if (indexingChanged) patch.allowSearchIndexing = draft.allowSearchIndexing;
       if (!samePortfolioLayout(layout, saved.layout)) patch.layout = layout;
       if (theme && theme !== saved.theme) patch.theme = theme;
       if (font !== (saved.font ?? null)) patch.font = font;
       for (const field of ["primaryColor", "secondaryColor", "backgroundColor"]) if (colorValue(field) !== (saved[field] ?? null)) patch[field] = colorValue(field);
       const value = await portfolioAppearanceRequest(token, { ...patch, signal: controller.signal });
       if (!controller.signal.aborted && currentOwner()) {
-        acceptCover({ cover: value.cover ?? null, coverVersion: value.coverVersion ?? 0 }); setSaved(value); setDraft(portfolioAppearanceDraft(value));
+        acceptCover({ cover: value.cover ?? null, coverVersion: value.coverVersion ?? 0 }); acceptSocialImage(value); setSaved(value); setDraft(portfolioAppearanceDraft(value));
         saveToast.current = toast.success("Saved", { duration: 2500, dismissible: true, closeButton: true });
       }
     } catch (failure) {
@@ -232,18 +242,53 @@ function OwnerThemeSelector({ actor, token, entitlement, displayName }) {
         <p id={`${groupId}-font-help`} className="mt-2 text-xs leading-5 text-gray-400">{font === null ? `Theme default: ${themeFont.label}.` : "Custom font"}</p>
       </fieldset>
       <PortfolioLayoutControls value={layout} onChange={value => updateDraft("layout", value)} disabled={!paid || saving || !saved} />
+      <fieldset disabled={!paid || saving || !saved} className="mt-6 space-y-4 border-t border-white/10 pt-5">
+        <legend className="px-1 font-medium">Sharing details</legend>
+        <p className="text-sm text-gray-400">These optional settings will be used in link previews when public sharing updates are available.</p>
+        {Object.entries(PORTFOLIO_SHARE_TEXT_LIMITS).map(([field, limit]) => {
+          const label = field === "title" ? "Portfolio title" : "Portfolio description";
+          const Input = field === "title" ? "input" : "textarea";
+          return <div key={field}>
+            <label htmlFor={`${groupId}-${field}`} className="mb-2 block text-sm font-medium">{label}</label>
+            <div className="flex items-start gap-3">
+              <Input id={`${groupId}-${field}`} value={draft[field]} maxLength={limit}
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-white/15 bg-[#0F1419] px-3 py-2 text-sm text-white focus-visible:outline-2 focus-visible:outline-blue-300"
+                onChange={event => updateDraft(field, event.target.value)} />
+              <Button type="button" variant="link" disabled={!draft[field]} aria-label={`Clear ${label.toLowerCase()}`}
+                className="min-h-11 text-blue-300" onClick={() => updateDraft(field, "")}>Clear</Button>
+            </div>
+          </div>;
+        })}
+      </fieldset>
+      <fieldset disabled={!paid || saving || !saved} className="mt-6 border-t border-white/10 pt-5">
+        <legend className="px-1 font-medium">Search engine visibility</legend>
+        <label htmlFor={`${groupId}-search-indexing`} className="mb-2 block text-sm font-medium">Public portfolio indexing</label>
+        <div className="max-w-sm">
+          <TalentSelect id={`${groupId}-search-indexing`} aria-describedby={`${groupId}-search-indexing-help`}
+            value={draft.allowSearchIndexing ? "allow" : "exclude"}
+            onChange={event => updateDraft("allowSearchIndexing", event.target.value === "allow")}
+            className="min-h-11 w-full rounded-lg border border-white/15 bg-[#0F1419] py-2 text-sm text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300">
+            <option value="allow">Allow in search results</option>
+            <option value="exclude">Keep out of search results</option>
+          </TalentSelect>
+        </div>
+        <p id={`${groupId}-search-indexing-help`} className="mt-2 text-sm text-gray-400">
+          Choose if your portfolio can appear in search results. Your link works either way.
+        </p>
+      </fieldset>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={!paid || saving || !saved || !dirty || invalidColors}
+        <Button type="submit" disabled={!paid || saving || !saved || !hasChanges || invalidColors}
           className="min-h-11 rounded-lg bg-blue-600 px-5 py-2 font-medium text-white hover:bg-blue-500 focus-visible:border-blue-300 focus-visible:ring-blue-300/50">{saving ? "Saving…" : "Save appearance"}</Button>
-        {dirty && <Button type="button" variant="outline" disabled={saving || !saved}
+        {hasChanges && <Button type="button" variant="outline" disabled={saving || !saved}
           className="min-h-11 rounded-lg border-white/30 bg-transparent px-5 py-2 text-white hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 focus-visible:ring-blue-300/50"
           onClick={() => { setDraft(portfolioAppearanceDraft(saved)); if (saveToast.current !== null) toast.dismiss(saveToast.current); }}>
           Discard changes
         </Button>}
-        {dirty && <p role="status" className="text-sm text-gray-300">Unsaved changes</p>}
+        {hasChanges && <p role="status" className="text-sm text-gray-300">Unsaved changes</p>}
       </div>
     </form>}
     {saved && !loading && <PortfolioCoverEditor actor={actor} token={token} paid={paid} config={cover} onSaved={acceptCover} />}
+    {saved && !loading && <PortfolioCoverEditor social actor={actor} token={token} paid={paid} config={socialImage} onSaved={acceptSocialImage} />}
     {paid && saved && !loading && <PortfolioLivePreview actor={actor} token={token} draft={{ ...draft, cover: cover.cover }} />}
     {error && <div role="alert" className="mt-4 text-red-300"><p>{error}</p><button disabled={saving} className="min-h-11 underline" onClick={() => { setError(""); setLoading(true); setReload(value => value + 1); }}>Reload saved appearance</button></div>}
   </section>;

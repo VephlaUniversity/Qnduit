@@ -3,17 +3,31 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import axios from "axios";
 
+import PublicTalentPortfolioView from "./PublicTalentPortfolioView";
 import PublicTalentContent from "./PublicTalentContent";
 import PublicTalentPresentation from "./PublicTalentPresentation";
 import { NotFound } from "../pages/NotFound";
 import { API_BASE_URL } from "../utils/api";
 
+const unavailableDocumentPath = typeof document !== "undefined"
+  && document.querySelector('meta[name="qnduit-unlisted-not-found"]')
+  ? window.location.pathname
+  : null;
+
 export default function PublicTalentPortfolioVersion() {
-  const { username, slug } = useParams();
+  const params = useParams();
+  if (params.token && unavailableDocumentPath === window.location.pathname) return <NotFound />;
+  return <PortfolioVersionContent key={params.token} {...params} />;
+}
+
+function PortfolioVersionContent({ username, slug, token }) {
+  const versionPath = token
+    ? `/unlisted/${encodeURIComponent(token)}`
+    : `/public/${encodeURIComponent(username)}/portfolio-versions/${encodeURIComponent(slug)}`;
 
   const [talent, setTalent] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [unavailable, setUnavailable] = useState(false);
+  const [responseStatus, setResponseStatus] = useState(null);
   const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
@@ -22,13 +36,13 @@ export default function PublicTalentPortfolioVersion() {
 
     const fetchVersion = async () => {
       setLoading(true);
-      setUnavailable(false);
+      setResponseStatus(null);
       setLoadError(false);
       setTalent(null);
 
       try {
         const response = await axios.get(
-          `${API_BASE_URL}/api/talents/public/${encodeURIComponent(username)}/portfolio-versions/${encodeURIComponent(slug)}`,
+          `${API_BASE_URL}/api/talents${versionPath}`,
           { signal: controller.signal }
         );
 
@@ -48,10 +62,7 @@ export default function PublicTalentPortfolioVersion() {
       } catch (error) {
         if (!cancelled) {
           setLoadError(true);
-          setUnavailable(
-            error.response?.status === 404 ||
-            error.response?.status === 403
-          );
+          setResponseStatus(error.response?.status);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -64,7 +75,7 @@ export default function PublicTalentPortfolioVersion() {
       cancelled = true;
       controller.abort();
     };
-  }, [username, slug]);
+  }, [versionPath]);
 
   if (loading) {
     return (
@@ -76,8 +87,10 @@ export default function PublicTalentPortfolioVersion() {
     );
   }
 
+  if (token && responseStatus === 404) return <NotFound />;
+
   if (!talent) {
-    const message = unavailable
+    const message = responseStatus === 404 || responseStatus === 403
       ? "This targeted portfolio is unavailable. It may have been unpublished or moved."
       : loadError
         ? "We couldn't load this portfolio. Please try again."
@@ -94,5 +107,5 @@ export default function PublicTalentPortfolioVersion() {
     );
   }
 
-  return <PublicTalentContent talent={talent} />;
+  return token ? <PublicTalentPortfolioView talent={talent} /> : <PublicTalentContent talent={talent} />;
 }

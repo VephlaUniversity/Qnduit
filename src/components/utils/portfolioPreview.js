@@ -29,6 +29,9 @@ export function portfolioPreviewDraft(talent, draft = {}) {
 // and replace its baseline only after a successful explicit save.
 export function portfolioAppearanceDraft(saved = {}) {
   return {
+    title: saved.title ?? "",
+    allowSearchIndexing: saved.allowSearchIndexing ?? true,
+    description: saved.description ?? "",
     layout: portfolioLayoutDraft(saved.layout),
     theme: saved.theme || "",
     font: saved.font ?? null,

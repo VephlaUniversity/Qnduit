@@ -452,7 +452,7 @@ export const updateTalentProfile = async (req, res, next) => {
         message: "We couldn’t confirm this save. Reload your profile to check the saved picture before trying again." });
       talent = outcome.talent;
     } else {
-      talent = await Talent.findByIdAndUpdate(id, updates, {
+      talent = await Talent.findByIdAndUpdate(id, { $set: updates, $inc: { portfolioShareRevision: 1 } }, {
         new: true, runValidators: true, context: "query", omitUndefined: true,
       }).select("-password -verificationCode");
     }
@@ -731,8 +731,8 @@ export const getPublicTalentProfile = async (req, res, next) => {
     const published = await findPublishedPortfolio(username, PUBLIC_TALENT_FIELDS);
     if (!published) return res.status(404).json({ success: false, message: "Public profile not found." });
     const { talent, publication } = published;
+    if (publication.publicPortfolio.noindex) res.set("X-Robots-Tag", "noindex");
 
-    
     const resume = await Resume.findOne({
       talent: talent._id,
     })
