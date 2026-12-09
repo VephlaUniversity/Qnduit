@@ -30,6 +30,7 @@ import notificationRoutes from "./routes/notificationRoutes.js";
 import contactRoutes from "./routes/contactRoutes.js";
 import talentCustomDomainRoutes from "./routes/talentCustomDomainRoutes.js";
 import { createCustomDomainCorsOrigin } from "./middleware/customDomainCors.js";
+import cvRewriteRoutes from "./routes/cvRewriteRoutes.js";
 
 import {
   handleFlutterwaveWebhook,
@@ -144,7 +145,8 @@ app.use("/api/profiles", profileRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/talents/custom-domain", talentCustomDomainRoutes);
-
+app.use("/api/resume", resumeRoutes);
+app.use("/api/cv-rewrite", cvRewriteRoutes);
 
 // Error Handler
 app.use(errorHandler);

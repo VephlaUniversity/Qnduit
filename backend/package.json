@@ -26,6 +26,7 @@
     "cloudinary": "^2.11.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
+    "docx": "^9.16.2",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.1",
@@ -37,7 +38,9 @@
     "morgan": "^1.10.1",
     "multer": "^2.3.0",
     "nodemailer": "^8.0.4",
+    "openai": "^7.71.0",
     "pdfjs-dist": "6.5.438",
+    "pdfmake": "^0.3.16",
     "sharp": "^0.35.5",
     "stripe": "^22.6.2"
   },
