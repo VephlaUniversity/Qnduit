@@ -1,3 +1,4 @@
+import { clearSignupPlan, savedSignupOwner, saveSignupPlan, useSignupIntro } from "../hooks/useSignupIntro";
 import TalentSelect from "../talentDashboard/TalentSelect";
 import "./authEnter.css";
 import { COUNTRIES } from "../data/countries";
@@ -31,7 +32,8 @@ const ROLE_GROUPS = TALENT_OPTION_GROUPS;
 
 export const TalentSignup = () => {
   const { busy, run } = useBusyAction();
-  const [currentStep, setCurrentStep] = useState(1);
+  const [resumedOwner] = useState(() => savedSignupOwner("talent"));
+  const [currentStep, setCurrentStep] = useState(resumedOwner ? 5 : 1);
   const [formData, setFormData] = useState({
     email: "",
     firstName: "",
@@ -53,7 +55,8 @@ export const TalentSignup = () => {
   const [errors, setErrors] = useState({});
   const navigate = useNavigate();
   const { verifySignup } = useAuth();
-  const [signupOwner, setSignupOwner] = useState(null);
+  const [signupOwner, setSignupOwner] = useState(resumedOwner);
+  const intro = useSignupIntro("talent", signupOwner, currentStep === 5);
   const signupSession = () => browserSessions().find(owner => signupOwner && owner.actor === signupOwner.actor && owner.token === signupOwner.token);
 
   const handleInputChange = (field, value) => {
@@ -100,6 +103,7 @@ export const TalentSignup = () => {
   const handlePlanSelection = async (planType, actionType) => {
     if (!signupSession()) return toast.error("Please sign in again before continuing.");
     if (actionType === "payLater") {
+      clearSignupPlan("talent");
       navigate("/talent-dashboard");
       return;
     }
@@ -123,6 +127,7 @@ export const TalentSignup = () => {
         );
 
         if (response.data?.free) {
+          clearSignupPlan("talent");
           navigate("/talent-dashboard");
           return;
         }
@@ -258,6 +263,7 @@ export const TalentSignup = () => {
       );
 
       if (response.data.success) {
+        saveSignupPlan("talent", signupSession());
         setCurrentStep(5);
       }
     } catch (error) {
@@ -276,7 +282,7 @@ export const TalentSignup = () => {
   return (
     <div className="min-h-screen  bg-gradient-to-b from-[rgba(6,67,167,0.20)] via-[rgba(59,130,246,0.20)] to-[#0E0E10] relative overflow-x-clip">
       <AuthHeader />
-      {currentStep > 1 && (
+      {currentStep > 1 && !(resumedOwner && currentStep === 5) && (
         <button
           onClick={prevStep}
           className="auth-enter-back absolute top-30 left-6 text-white hover:text-blue-400 flex items-center gap-2 transition-colors"
@@ -749,8 +755,8 @@ export const TalentSignup = () => {
         )}
 
         {currentStep === 5 && (
-          <div className="auth-enter w-full max-w-4xl mx-auto">
-            <div className="flex justify-center mb-6">
+          <div className="auth-enter @container mx-auto w-full max-w-4xl">
+            <div className="mb-3 flex justify-center">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <DollarSign className="w-8 h-8 text-blue-600" />
               </div>
@@ -760,11 +766,14 @@ export const TalentSignup = () => {
               <br />
               in front of employers
             </h1>
-            <p className="text-gray-400 text-center mb-10">
+            <p className="mb-5 text-center text-gray-400">
               Start building your career today. Safe payments, cancel anytime.
             </p>
 
+            {intro.notice && <p role="status" className="mb-6 text-center text-gray-300">{intro.notice}</p>}
             <TalentPlans
+              compactSignup
+              intro={signupOwner && { signup: true, expectedActor: signupOwner.actor, blocked: intro.blocked }}
               selectedPlan={formData.selectedPlan}
               onSelectPlan={(plan) => handleInputChange("selectedPlan", plan)}
               onPlanAction={handlePlanSelection}

@@ -1,3 +1,6 @@
+import { introMerchantFor } from "../services/introProviders.js";
+import { settleVerifiedIntroRenewal } from "../services/introRenewal.js";
+import { activateVerifiedIntro } from "../services/introOffer.js";
 import process from "node:process";
 import flutterwave from "../utils/flutterwave.js";
 import TalentPayment from "../models/TalentPayment.js";
@@ -18,16 +21,24 @@ export const handleFlutterwaveWebhook = async (req, res) => {
       // without a known reference require reconciliation, never an email match.
       const matches = [];
       for (const [role, Payment] of [["talent", TalentPayment], ["employer", EmployerPayment]]) {
-        const payment = await Payment.findOne({ txRef: transaction.tx_ref }).select("_id").lean();
-        if (payment) matches.push({ role, paymentId: payment._id });
+        const payment = await Payment.findOne({ txRef: transaction.tx_ref }).select("_id type metadata.introRenewalRef").lean();
+        if (payment) matches.push({ role, paymentId: payment._id, type: payment.type, offerRef: payment.metadata?.introRenewalRef });
       }
       if (matches.length !== 1) {
         if (transaction.status === "successful") await recordUnlinkedSubscriptionCharge(transaction);
         return res.json({ received: true, reason: "unlinked_payment_requires_reconciliation" });
       }
       const selection = matches[0];
+      if (selection.offerRef) {
+        const result = await settleVerifiedIntroRenewal({
+          ...selection, transaction, gateway: introMerchantFor(req.app.locals.introOfferMerchant, "flutterwave")?.renewals,
+        });
+        return res.json({ received: true, ...result });
+      }
       if (transaction.status === "successful") {
-        const result = await activateVerifiedSubscription({ ...selection, transaction });
+        const result = selection.type === "subscription_intro"
+          ? await activateVerifiedIntro({ ...selection, txRef: transaction.tx_ref, transaction, merchant: req.app.locals.introOfferMerchant })
+          : await activateVerifiedSubscription({ ...selection, transaction });
         return res.json({ received: true, activated: result.activated, reason: result.reason });
       }
       await recordFailedSubscriptionPayment(selection);

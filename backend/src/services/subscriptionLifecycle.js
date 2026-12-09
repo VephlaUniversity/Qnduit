@@ -14,6 +14,7 @@ import EmployerPayment from "../models/EmployerPayment.js";
 import { SubscriptionLifecycle as Lifecycle, SubscriptionCancellation as Cancellation, SubscriptionCharge as Charge, SubscriptionDowngrade as Downgrade } from "../models/SubscriptionLifecycle.js";
 import { planRequestHash, employerPlanAction } from "../utils/employerPlanRequest.js";
 import { generateTalentUsername } from "../utils/generateTalentUsername.js";
+import { IntroOfferAttempt } from "../models/IntroOffer.js";
 import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import { calculateDiscount } from "../utils/calculateDiscount.js";
 import { discountedChargeOutcome, redeemHeldDiscount, redeemVerifiedDiscount } from "./discountRedemption.js";
@@ -69,6 +70,58 @@ async function serialized(role, accountId, work, { allowMissingAccount = false }
 export const withSubscriptionLifecycleTransaction = serialized;
 export const subscriptionActivationFingerprint = fingerprint;
 
+// Call only under the account lifecycle transaction. A provider decline does
+// not close a hosted link. Use durable evidence rather than pendingPayment,
+// which is an activation pointer and can be cleared by cancellation.
+export async function hasUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session, exceptPaymentId }) {
+  const recognized = [
+    { activationGeneration: { $type: "number" } },
+    { "metadata.introRenewalRef": { $exists: true } },
+    ...(state?.pendingPayment ? [{ _id: state.pendingPayment }] : []),
+  ];
+  const rejectedIntroPayments = await IntroOfferAttempt.distinct("payment", {
+    role, account: accountId, status: "rejected",
+  }).session(session);
+  const unsettled = await Payment.exists({
+    [role]: accountId, provider: { $in: ["flutterwave", "bachs"] },
+    _id: { $nin: rejectedIntroPayments, ...(exceptPaymentId ? { $ne: exceptPaymentId } : {}) },
+    "metadata.collectionClosed": { $ne: true },
+    $and: [
+      { $or: recognized },
+      { $or: [
+        {
+          status: { $in: ["pending", "failed"] },
+          failureReason: { $ne: "discount_checkout_terminal" },
+          $nor: [{
+            status: "failed", activationOutcome: "intro_renewal_declined",
+            "metadata.introRenewalRef": { $exists: true }, transactionId: { $type: "string", $ne: "" },
+          }],
+        },
+        { status: "successful", activationOutcome: { $type: "string", $ne: "activated" } },
+      ] },
+    ],
+  }).session(session);
+  if (unsettled) return true;
+  if (role === "employer" && await Downgrade.exists({
+    role, account: accountId, status: "awaiting_payment", "providerUpgrade.subscriptionId": { $exists: true },
+  }).session(session)) return true;
+  // Older Intro records may carry an unresolved reference without an
+  // activation pointer. A missing payment cannot prove it is safe to collect.
+  return Boolean(await IntroOfferAttempt.exists({
+    role, account: accountId,
+    ...(exceptPaymentId ? { payment: { $ne: exceptPaymentId } } : {}),
+    $or: [
+      { status: { $in: ["initializing", "ready", "unconfirmed"] } },
+      { "renewal.pendingRef": { $type: "string" } },
+    ],
+  }).session(session));
+}
+
+export async function requireNoUnresolvedSubscriptionPayment(context) {
+  if (await hasUnresolvedSubscriptionPayment(context)) {
+    throw failure(409, "SUBSCRIPTION_PAYMENT_UNRESOLVED", "Resolve the existing payment or checkout before starting another.");
+  }
+}
 
 export async function initiateSubscriptionCheckout({
   role,
@@ -157,16 +210,12 @@ export async function initiateSubscriptionCheckout({
         );
       }
 
-      const current = await Subscription.findOne({
-        [role]: accountId,
-        status: {
-          $in: role === "talent"
-            ? ["active", "past_due"]
-            : ["active"],
-        },
-      }).session(session);
-
-      if (current) {
+      const evidence = await loadSubscriptionEvidence({ role, accountId, session });
+      const status = subscriptionStatusFromEvidence(evidence, { role });
+      // Native Bachs billing can still collect after application access lapses.
+      const bachsBillingUnresolved = evidence.subscription?.provider === "bachs" && !evidence.subscription.introOfferRef &&
+        ["active", "past_due"].includes(evidence.subscription.status) && !evidence.subscription.endedAt;
+      if (status.paidEligible || bachsBillingUnresolved) {
         throw failure(
           409,
           "SUBSCRIPTION_ALREADY_ACTIVE",
@@ -190,6 +239,8 @@ export async function initiateSubscriptionCheckout({
           "Resume your existing discounted checkout before starting another payment."
         );
       }
+
+      await requireNoUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session });
 
       const nextGeneration = generation(state) + 1;
 
@@ -456,7 +507,7 @@ async function retainCharge(
     { upsert: true, session }
   );
 }
-
+export const retainVerifiedSubscriptionCharge = retainCharge;
 export const recordUnlinkedSubscriptionCharge = transaction => retainCharge(transaction, { outcome: "unlinked_requires_reconciliation" });
 
 export async function activateVerifiedSubscription({ role, paymentId, transaction }) {
@@ -466,6 +517,9 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
   const accountId = owner[role];
   const result = await serialized(role, accountId, async ({ Account, Subscription, Payment, account, state, session }) => {
     const payment = await Payment.findById(paymentId).session(session);
+    if (payment.type === "subscription_intro" || payment.metadata?.introRenewalRef) {
+      throw failure(400, "SUBSCRIPTION_INTRO_VERIFICATION_REQUIRED", "Intro payments and their renewals require dedicated verification.");
+    }
     const amount = Number(transaction?.amount);
     const discounted = Boolean(payment.metadata?.discountCheckoutAttemptId);
     
@@ -588,7 +642,10 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
     else if (payment.type !== "subscription") reason = "not_explicit_checkout";
     else if (payment.activationGeneration !== generation(state) || String(state.pendingPayment || "") !== String(payment._id)) reason = "superseded_checkout";
     else if (account?.accountStatus !== "active" || !account.isVerified) reason = "account_unavailable";
-    else if (current?.status === "active" && !validUpgrade) reason = "newer_or_existing_activation";
+    else if (!validUpgrade && current) {
+      const evidence = await loadSubscriptionEvidence({ role, accountId, session });
+      if (subscriptionStatusFromEvidence(evidence, { role, now }).paidEligible) reason = "newer_or_existing_activation";
+    }
     payment.activationOutcome = reason || "activated";
     await payment.save({ session });
     if (reason) {
@@ -2043,10 +2100,14 @@ export async function syncBachsInvoice({
   );
 }
 
-async function writeSubscriptionPeriod({ role, account, Account, Subscription, session, now, plan, provider, billing }) {
-  const end = new Date(now);
-  end.setMonth(end.getMonth() + 1);
-  const unset = role === "employer" ? { accessPlan: "", accessPlanHistory: "", accessPlanGeneration: "" } : {};
+export async function writeSubscriptionPeriod({ role, account, Account, Subscription, session, now, plan, provider, billing, introExpiresAt, introOfferRef, periodEnd }) {
+  const end = introExpiresAt ?? periodEnd ?? new Date(now);
+  if (!introExpiresAt && !periodEnd) end.setMonth(end.getMonth() + 1);
+  const unset = { graceEndsAt: "" };
+  if (!introExpiresAt) unset.introExpiresAt = "";
+  if (!introOfferRef) unset.introOfferRef = "";
+  if (role === "employer") Object.assign(unset, { accessPlan: "", accessPlanHistory: "", accessPlanGeneration: "" });
+  else if (introExpiresAt) Object.assign(unset, { flutterwavePlanId: "", paymentPlanId: "" });
   if (provider === "no_charge") {
     Object.assign(unset, { lastTxRef: "", lastTransactionId: "" });
     if (role === "talent") Object.assign(unset, { flutterwavePlanId: "", flutterwaveCustomerEmail: "", paymentPlanId: "" });
@@ -2056,6 +2117,8 @@ async function writeSubscriptionPeriod({ role, account, Account, Subscription, s
   const subscription = await Subscription.findOneAndUpdate({ [role]: account._id }, { $unset: unset, $set: {
     [role]: account._id, provider, plan, status: "active", currentPeriodStart: now, currentPeriodEnd: end,
     cancelAtPeriodEnd: false, canceledAt: null, endedAt: null, ...billing,
+    ...(introExpiresAt ? { introExpiresAt } : {}),
+    ...(introOfferRef ? { introOfferRef } : {}),
   } }, { new: true, upsert: true, runValidators: true, session });
   const tracking = { selectedPlan: plan, paymentStatus: "active" };
   if (role === "talent") {
@@ -2167,6 +2230,7 @@ export async function previewOwnSubscriptionCancellation({
     [role]: accountId,
     status: { $in: statuses },
   })
+    .select("+introOfferRef")
     .sort({ currentPeriodStart: -1, createdAt: -1, _id: -1 })
     .lean();
 
@@ -2178,6 +2242,9 @@ export async function previewOwnSubscriptionCancellation({
     );
   }
 
+  if (subscription.introOfferRef) {
+    throw failure(409, "SUBSCRIPTION_INTRO_CANCELLATION_REQUIRED", "Use the stop-renewal action on your plan.");
+  }
   const state = await Lifecycle.findById(key(role, accountId)).lean();
   const selection = fingerprint(subscription, state);
 
@@ -2310,6 +2377,7 @@ export async function cancelOwnSubscription({
       [role]: accountId,
       status: { $in: statuses },
     })
+      .select("+introOfferRef")
       .sort({ currentPeriodStart: -1, createdAt: -1, _id: -1 })
       .session(session)
       .lean();
@@ -2325,6 +2393,9 @@ export async function cancelOwnSubscription({
       );
     }
 
+    if (subscription.introOfferRef) {
+      throw failure(409, "SUBSCRIPTION_INTRO_CANCELLATION_REQUIRED", "Use the stop-renewal action on your plan.");
+    }
     const now = new Date();
 
     await deactivate({

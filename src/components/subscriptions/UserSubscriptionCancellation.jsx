@@ -3,9 +3,56 @@ import axios from "axios";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { API_BASE_URL } from "../utils/api";
+import { formatSubscriptionTimestamp } from "../utils/subscriptionDates";
 import { friendlyError } from "../utils/userMessage";
 
-export default function UserSubscriptionCancellation({ onCancelled }) {
+export default function UserSubscriptionCancellation({ onCancelled, status }) {
+  if (status?.introRenewalManaged) return <IntroRenewalCancellation onCancelled={onCancelled} status={status} />;
+  return <LegacyCancellation onCancelled={onCancelled} />;
+}
+
+function IntroRenewalCancellation({ onCancelled, status }) {
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState(null);
+  const stopped = result || status.cancellation.scheduled || status.cancellation.cancelled;
+
+  async function cancel() {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      toast.error("Your session has expired. Please sign in again.");
+      return;
+    }
+    setPending(true);
+    try {
+      const { data } = await axios.post(`${API_BASE_URL}/api/payments/intro-renewal/cancel`, {}, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setResult(data);
+      if (data.chargeInFlight) toast.info("A payment already in progress is being reviewed.");
+      await onCancelled?.();
+    } catch (error) {
+      toast.error(friendlyError(error, "We couldn't stop renewal. Please try again."));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (stopped) {
+    const accessEndsAt = result?.accessEndsAt ?? status.cancellation.endedAt ?? status.expiry;
+    return <p role="status" className="mt-4 text-sm text-gray-300">
+      {Date.parse(accessEndsAt) > Date.now() ? `Renewal stopped. Access ends ${formatSubscriptionTimestamp(accessEndsAt)}.` : "Renewal stopped."}
+      {result?.chargeInFlight && " A payment already in progress is being reviewed."}
+    </p>;
+  }
+  return <div className="mt-4">
+    <button type="button" onClick={cancel} disabled={pending}
+      className="rounded-lg border border-red-500/50 px-4 py-2 text-sm text-red-300 hover:bg-red-500/10 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50">
+      {pending ? "Stopping renewal…" : "Stop renewal"}
+    </button>
+  </div>;
+}
+
+function LegacyCancellation({ onCancelled }) {
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);

@@ -6,9 +6,9 @@ import { discountAttemptId } from "./discountReservation.js";
 import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import { SubscriptionLifecycle } from "../models/SubscriptionLifecycle.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
-import { withSubscriptionLifecycleTransaction } from "./subscriptionLifecycle.js";
+import { requireNoUnresolvedSubscriptionPayment, withSubscriptionLifecycleTransaction } from "./subscriptionLifecycle.js";
 import { discountFailure as fail } from "./discountQuote.js";
-import { isHostedDiscountCheckoutUrl, readDiscountRecurringPlan, requestDiscountHostedCheckout } from "./discountCheckoutGateway.js";
+import { isFlutterwaveHostedCheckoutUrl, readDiscountRecurringPlan, requestFlutterwaveHostedCheckout } from "./discountCheckoutGateway.js";
 
 const catalogs = { talent: TALENT_PLANS, employer: EMPLOYER_PLANS };
 const recurringCadence = "monthly";
@@ -55,7 +55,7 @@ async function savedCheckout(attempt, lifecycleKey, replayed) {
   if (init.state === "rejected") {
     throw fail(422, "DISCOUNT_CHECKOUT_REJECTED", "The provider rejected checkout initialization. The reservation remains held.");
   }
-  if (init.state !== "ready" || !isHostedDiscountCheckoutUrl(init.checkoutUrl)) throw unresolved();
+  if (init.state !== "ready" || !isFlutterwaveHostedCheckoutUrl(init.checkoutUrl)) throw unresolved();
   if (init.providerExpiresAt && Date.now() >= init.providerExpiresAt.getTime()) {
     throw fail(409, "DISCOUNT_CHECKOUT_EXPIRED", "The saved checkout link has expired. The reservation remains held.");
   }
@@ -128,10 +128,11 @@ export async function initializeDiscountCheckout(user, attemptId) {
     }
     if ((state.generation || 0) !== (observedState?.generation || 0)) throw continuationUnavailable();
     const active = await Subscription.exists({ [role]: accountId, status: { $in: role === "talent" ? ["active", "past_due"] : ["active"] } }).session(session);
-    if (active || (state.pendingPayment && await Payment.exists({ _id: state.pendingPayment, status: "pending" }).session(session))) {
+    if (active) {
       throw fail(409, "DISCOUNT_CHECKOUT_ALREADY_PENDING_OR_ACTIVE", "This account already has an active subscription or pending checkout.");
     }
 
+    await requireNoUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session });
     const txRef = `QND-DISCOUNT-${attemptId}`;
     const nextGeneration = (state.generation || 0) + 1;
     const [payment] = await Payment.create([{
@@ -166,7 +167,7 @@ export async function initializeDiscountCheckout(user, attemptId) {
   const callback = role === "talent" ? "callback" : "employer/payment/callback";
   let reply;
   try {
-    reply = await requestDiscountHostedCheckout({
+    reply = await requestFlutterwaveHostedCheckout({
       tx_ref: initialization.txRef, amount: attempt.payableMinor / 100,
       currency: attempt.currency, payment_plan: recurring.paymentPlanId,
       redirect_url: `${process.env.BACKEND_URL}/api/payments/${callback}`,
@@ -180,7 +181,7 @@ export async function initializeDiscountCheckout(user, attemptId) {
   const providerExpiresAt = typeof reply?.providerExpiresAt === "string" &&
     /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(reply.providerExpiresAt) ? new Date(reply.providerExpiresAt) : null;
   const validExpiry = reply?.providerExpiresAt == null || (providerExpiresAt && Number.isFinite(providerExpiresAt.getTime()));
-  const ready = reply?.state === "ready" && isHostedDiscountCheckoutUrl(reply.checkoutUrl) && validExpiry;
+  const ready = reply?.state === "ready" && isFlutterwaveHostedCheckoutUrl(reply.checkoutUrl) && validExpiry;
   const outcome = ready ? { state: "ready", checkoutUrl: reply.checkoutUrl, ...(providerExpiresAt ? { providerExpiresAt } : {}) }
     : { state: reply?.state === "rejected" ? "rejected" : "unconfirmed" };
   // An ambiguous database write leaves the claim intact. The server never sends

@@ -3,10 +3,11 @@ import { retryAfterMs } from "./pollingCooldown.js";
 // Only the server's evidence-based DTO grants UI access, never raw subscription/account flags.
 export function hasTalentPublicAccess(result, now = Date.now()) {
   const status = result?.subscriptionStatus;
+  const accessEnd = Date.parse(status?.graceEndsAt ?? status?.expiry);
   return !result?.loading && !result?.error && status?.role === "talent"
     && status.paidEligible === true && status.effectivePlan === "public"
     && status.eligibility?.talentPublicProfile === true
-    && Number.isFinite(Date.parse(status.expiry)) && Date.parse(status.expiry) > now;
+    && Number.isFinite(accessEnd) && accessEnd > now;
 }
 
 const empty = { loading: true, checking: false, error: "", retryAt: 0, publicPortfolio: undefined };
@@ -85,7 +86,7 @@ export function createTalentEntitlements({ owner, readOwner, fetchSubscription, 
         timers.clearTimeout(expiryTimer);
         if (hasTalentPublicAccess(snapshot, now())) {
           expiryTimer = timers.setTimeout(() => { publish({ loading: true }); read(); },
-            Math.min(2147483647, Date.parse(data.subscriptionStatus.expiry) - now()));
+            Math.min(2147483647, Date.parse(data.subscriptionStatus.graceEndsAt ?? data.subscriptionStatus.expiry) - now()));
         }
       } catch (error) {
         if (!valid()) return;

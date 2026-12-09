@@ -57,8 +57,8 @@ export async function releaseDiscountReservation(user, attemptId, { dueBy } = {}
       if (!["pending", "failed"].includes(payment.status) || payment.transactionId || payment.paidAt ||
           await SubscriptionCharge.exists({ txRef: init.txRef }).session(session)) throw successful();
       observedState = { "initialization.state": init.state, "initialization.txRef": init.txRef, "initialization.payment": init.payment };
-      await Payment.updateOne({ _id: payment._id, status: "pending" },
-        { $set: { status: "failed", failureReason: "discount_checkout_terminal" } }, { session });
+      await Payment.updateOne({ _id: payment._id, status: { $in: ["pending", "failed"] } },
+        { $set: { status: "failed", failureReason: "discount_checkout_terminal", "metadata.collectionClosed": true } }, { session });
       await SubscriptionLifecycle.updateOne({ _id: state._id, pendingPayment: payment._id },
         { $unset: { pendingPayment: 1 } }, { session });
     }

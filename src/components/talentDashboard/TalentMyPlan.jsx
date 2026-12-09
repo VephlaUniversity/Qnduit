@@ -1,3 +1,5 @@
+import IntroBillingPrice from "../subscriptions/IntroBillingPrice";
+import { useIntroOwner, useSignupIntro } from "../hooks/useSignupIntro";
 import TalentPublicProfileAccess from "../subscriptions/TalentPublicProfileAccess";
 import { hasTalentPublicAccess } from "../utils/talentEntitlements";
 import { useEffect, useRef, useState } from "react";
@@ -33,6 +35,8 @@ export const TalentMyPlan = () => {
   const { user } = useAuth();
   const actor = user?.userType === "talent" ? `talent:${user.id || user._id}` : null;
   const token = browserSessions().find(owner => owner.actor === actor)?.token;
+  const introOwner = useIntroOwner("talent");
+  const intro = useSignupIntro("talent", introOwner, true, { signup: false, refresh });
   const setupRequest = useRef(null);
   const [settingUp, setSettingUp] = useState(false);
   useEffect(() => () => setupRequest.current?.abort(), [actor, token]);
@@ -111,7 +115,9 @@ export const TalentMyPlan = () => {
   };
 
   const live = hasTalentPublicAccess(entitlement);
-  const displayPublic = hasTalentPublicAccess(entitlement);
+  const displayPublic = live;
+  const introBilling = live ? subscriptionStatus?.introBilling : null;
+  const introActive = introBilling?.phase === "intro" && subscriptionStatus?.accessState === "intro";
   // The server publishes free portfolios independently of paid subscription access.
   const portfolioUrl = publicPortfolio?.status === "published" && typeof publicPortfolio.url === "string"
     && /^\/[^/?#\\\s]+$/.test(publicPortfolio.url) ? publicPortfolio.url : null;
@@ -127,6 +133,7 @@ export const TalentMyPlan = () => {
         </h1>
       </div>
 
+      {intro.notice && <p role="status" className="mb-5 text-sm text-gray-300">{intro.notice}</p>}
       {loading ? (
         <div className="py-12 flex items-center justify-center gap-2 text-gray-400">
           <Loader2 className="w-5 h-5 animate-spin" />
@@ -151,9 +158,10 @@ export const TalentMyPlan = () => {
               {displayPublic ? "Public Listing" : "Free Account"}
             </p>
             <p className="text-gray-400 text-sm mt-2">Status: {subscriptionStatusLabel(subscriptionStatus?.status)}</p>
-            <SubscriptionDates subscription={subscription} status={subscriptionStatus} pendingDowngrade={pendingDowngrade} />
-            {displayPublic && (
+            <SubscriptionDates subscription={subscription} compact />
+            {(displayPublic || subscriptionStatus?.introRenewalManaged) && (
               <UserSubscriptionCancellation
+                status={subscriptionStatus}
                 onCancelled={refresh}
               />
             )}
@@ -185,13 +193,15 @@ export const TalentMyPlan = () => {
           </div>
 
           <TalentPlans
+            intro={subscriptionStatus?.accessState === "free" && { blocked: intro.blocked }}
             selectedPlan={live ? "public" : selectedPlan}
             onSelectPlan={setSelectedPlan}
             onPlanAction={handlePlanAction}
             alwaysActive
             showPayLater={false}
             freeCtaText={live ? "Free Account" : "Your Current Plan"}
-            publicCtaText={live ? "Active ✓" : "List My Profile Here →"}
+            publicPriceContent={introBilling && <IntroBillingPrice billing={introBilling} introActive={introActive} />}
+            publicCtaText={introActive && live ? (introBilling.priceMinor === 0 ? "Free trial active" : "Intro active") : live ? "Active ✓" : "List My Profile Here →"}
           />
         </>
       )}

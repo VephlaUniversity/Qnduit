@@ -23,7 +23,54 @@ import { activateZeroDiscountCheckout, createDiscountCheckout, getDiscountChecko
 
 import { releaseDiscount } from "../controllers/discountReleaseController.js";
 
+import { stopIntroRenewal } from "../services/introRenewal.js";
+import { getIntroOffer, getSignupIntroStatus, startIntroCheckout } from "../services/introOffer.js";
+
 const router = express.Router();
+const introAccess = [protect, authorize("talent", "employer")];
+const introTarget = req => ({
+  role: req.user.role, accountId: req.user._id, merchant: req.app.locals.introOfferMerchant,
+});
+router.post("/intro-renewal/cancel", ...introAccess, async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    return res.json(await stopIntroRenewal({ role: req.user.role, accountId: req.user._id }));
+  } catch (error) {
+    if (typeof error.code === "string" && error.code.startsWith("SUBSCRIPTION_")) {
+      return res.status(error.status).json({ code: error.code, message: error.message });
+    }
+    return next(error);
+  }
+});
+router.get("/intro-offer", ...introAccess, async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    return res.json(await getIntroOffer(introTarget(req)));
+  } catch (error) {
+    return next(error);
+  }
+});
+router.get("/intro-checkout/status", ...introAccess, async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const status = await getSignupIntroStatus({ ...introTarget(req), txRef: req.query.ref });
+    return status ? res.json(status) : res.status(404).json({ code: "INTRO_ATTEMPT_NOT_FOUND" });
+  } catch (error) {
+    return next(error);
+  }
+});
+router.post("/intro-checkout", ...introAccess, async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const { accepted, termsVersion, renewalPlan, signup } = req.body ?? {};
+    return res.json(await startIntroCheckout({ ...introTarget(req), accepted, termsVersion, renewalPlan, signup: signup === true }));
+  } catch (error) {
+    if (typeof error.code === "string" && (error.code.startsWith("INTRO_") || error.code === "SUBSCRIPTION_PAYMENT_UNRESOLVED")) {
+      return res.status(error.status).json({ code: error.code, message: error.message });
+    }
+    return next(error);
+  }
+});
 const discountAccess = [
   (req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); },
   protect, authorize("talent", "employer"),

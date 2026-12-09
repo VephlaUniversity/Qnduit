@@ -88,6 +88,20 @@ export const createBachsCheckoutSession = async (
   return checkout;
 };
 
+export async function createBachsCustomer(payload, idempotencyKey) {
+  const response = await getBachsClient().post("/customers", payload, {
+    headers: { "Idempotency-Key": idempotencyKey },
+  });
+  return response.data;
+}
+
+export async function createBachsSavedCardCharge(payload, idempotencyKey) {
+  const response = await getBachsClient().post("/charges", payload, {
+    headers: { "Idempotency-Key": idempotencyKey },
+  });
+  return response.data;
+}
+
 // Retrieve a checkout session.
 export const getBachsCheckoutSession = async checkoutId => {
   const id = validateId(checkoutId, "Bachs checkout ID");

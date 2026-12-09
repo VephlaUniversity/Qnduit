@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 const upgradeButton = "h-11 w-full px-4 focus-visible:ring-blue-400 sm:w-auto";
 const upgradeOutline = `${upgradeButton} border-white/20 bg-transparent text-white hover:bg-white/10 hover:text-white`;
 
-export default function EmployerPlanRequests({ currentPlan, onApplied, cancellationRevision }) {
+export default function EmployerPlanRequests({ currentPlan, onApplied, cancellationRevision, intro }) {
   const navigate = useNavigate();
   const { result, refresh, send, upgrade } = useEmployerPlanRequest(cancellationRevision);
   const [selection, setSelection] = useState(null);
@@ -65,7 +65,7 @@ export default function EmployerPlanRequests({ currentPlan, onApplied, cancellat
       {result.data?.upgradeRequest?.status === "failed" && <p role="status">The upgrade payment was unsuccessful. Your current access is unchanged.</p>}
       {result.data?.pendingRequest && <p className="text-gray-400">An earlier plan-change request is retained in history. It has not been applied and will not run automatically.</p>}
     </div>
-    <EmployerPlans selectedPlan={selection || currentPlan} currentPlan={currentPlan} requestMode upgradePlans={higherPlans} showPayLater={false} disabled={disabled} onSelectPlan={choosePlan} onPlanAction={choosePlan} />
+    <EmployerPlans intro={intro} selectedPlan={selection || currentPlan} currentPlan={currentPlan} requestMode upgradePlans={higherPlans} showPayLater={false} disabled={disabled} onSelectPlan={choosePlan} onPlanAction={choosePlan} />
     {currentPlan !== "free" && <button type="button" disabled={disabled || !result.data?.allowedPlans?.includes("free")} onClick={() => choosePlan("free")} className="rounded-full border border-[#5F8DD7] px-6 py-3 disabled:opacity-50">Downgrade to Free</button>}
     <Dialog open={!!toPlan && toPlan !== currentPlan && !(isUpgrade && pendingUpgrade)} onOpenChange={open => { if (!open && !sending && !uncertain) setSelection(null); }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto border-white/10 bg-[#1A1A1E] p-5 text-white sm:p-6"

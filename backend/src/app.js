@@ -5,6 +5,7 @@ import helmet from "helmet";
 import morgan from "morgan";
 import cookieParser from "cookie-parser";
 import dotenv from "dotenv";
+import { configuredIntroMerchants } from "./config/introMerchants.js";
 import connectDB from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import talentRoutes from "./routes/talentRoutes.js";
@@ -43,6 +44,7 @@ dotenv.config();
 connectDB();
 
 const app = express();
+app.locals.introOfferMerchant = configuredIntroMerchants();
 
 // Middlewares
 

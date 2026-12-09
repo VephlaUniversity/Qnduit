@@ -46,6 +46,9 @@ const employerSubscriptionSchema = new mongoose.Schema(
     },
 
     grantAttemptId: String,
+    introExpiresAt: Date,
+    introOfferRef: { type: String, select: false },
+    graceEndsAt: Date,
 
     plan: {
       type: String,

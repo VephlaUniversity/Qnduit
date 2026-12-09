@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import EmployerPayment from "../models/EmployerPayment.js";
 import { SubscriptionDowngrade as History, SubscriptionLifecycle as Lifecycle } from "../models/SubscriptionLifecycle.js";
-import { withSubscriptionLifecycleTransaction } from "./subscriptionLifecycle.js";
+import { requireNoUnresolvedSubscriptionPayment, withSubscriptionLifecycleTransaction } from "./subscriptionLifecycle.js";
 import { loadSubscriptionEvidence, subscriptionStatusFromEvidence } from "./subscriptionStatus.js";
 import { employerRequestActivation, employerPlanRequestDto } from "./employerPlanRequest.js";
 import { EMPLOYER_PLAN_ORDER, PLAN_REQUEST_ID, employerPlanAction, employerPlanRequestKey, planRequestHash } from "../utils/employerPlanRequest.js";
@@ -154,6 +154,11 @@ export async function initiateEmployerUpgrade({
           );
         }
 
+        if (payment && prior.status === "awaiting_payment") {
+          await requireNoUnresolvedSubscriptionPayment({
+            role: "employer", accountId, Payment, state, session, exceptPaymentId: payment._id,
+          });
+        }
         const evidence = await loadSubscriptionEvidence({
           role: "employer",
           accountId,
@@ -227,15 +232,17 @@ export async function initiateEmployerUpgrade({
         );
       }
 
+      await requireNoUnresolvedSubscriptionPayment({ role: "employer", accountId, Payment, state, session });
+
       const sourceSubscription = evidence.subscription;
 
       const existingBachsUpgrade =
-        sourceSubscription?.provider === "bachs" &&
+        sourceSubscription?.provider === "bachs" && !sourceSubscription.introOfferRef &&
         sourceSubscription.status === "active" &&
         status.status === "active";
 
       if (
-        sourceSubscription?.provider === "bachs" &&
+        sourceSubscription?.provider === "bachs" && !sourceSubscription.introOfferRef &&
         (
           sourceSubscription.status === "past_due" ||
           status.status === "unpaid"

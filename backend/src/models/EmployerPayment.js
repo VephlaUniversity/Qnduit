@@ -62,6 +62,7 @@ const employerPaymentSchema = new mongoose.Schema(
       enum: [
         "subscription",
         "subscription_renewal",
+        "subscription_intro",
         "refund",
       ],
       required: true,
