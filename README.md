@@ -73,7 +73,7 @@ The browser calls the Express API, which checks identity and role, reads or writ
 | Backend                     | Node.js, Express 5                                                       |
 | Database                    | MongoDB, Mongoose                                                        |
 | Authentication and security | JWT, bcrypt, Helmet, CORS, express-rate-limit, express-validator         |
-| Payments                    | Flutterwave                                                              |
+| Payments                    | Flutterwave, Bachs, @bachs/sdk, Axios                                                              |
 | Email                       | SendGrid                                                                 |
 | Media and attachments       | Cloudinary, Multer, private server-side staging                          |
 | Deployment                  | cPanel for the frontend; Railway for the backend                         |
@@ -81,11 +81,20 @@ The browser calls the Express API, which checks identity and role, reads or writ
 
 ```mermaid
 flowchart LR
-    Browser["React frontend"] --> API["Express API"]
+    Frontend["React Frontend"] --> API["Express API"]
     API --> DB[("MongoDB")]
-    API --> Payments["Flutterwave"]
-    API --> Email["SendGrid"]
-    API --> Media["Cloudinary"]
+
+    API --> FW["Flutterwave"]
+    API --> B["Bachs"]
+
+    FW --> FWH["Flutterwave Webhook"]
+    B --> BH["Bachs Webhook"]
+
+    FWH --> API
+    BH --> API
+
+    API --> Lifecycle["Shared Subscription Lifecycle"]
+    Lifecycle --> DB
 ```
 
 ## Repository layout
@@ -133,15 +142,26 @@ flowchart LR
 | `MESSAGE_UNREAD_SINCE`                                                                                                                                          | Empty disables unread counts; otherwise use an exact ISO UTC timestamp such as `2026-10-27T00:00:00.000Z`. It sets the rollout cutoff.         |
 | `NOTIFICATION_CAPTURE_ENABLED`, `NOTIFICATION_DELIVERY_ENABLED`                                                                                                 | Separate opt-in capture and delivery switches; enabled only with exact `true`.                                                                 |
 | `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`                                                                                                                   | Admin creation script only.                                                                                                                    |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                                                                                                                    | Legacy Stripe code; do not assume the unmounted handlers are active payment integrations.                                                      |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `BACHS_API_KEY`, `BACHS_WEBHOOK_SECRET`, `SUBSCRIPTION_PAYMENT_PROVIDER=flutterwave`, `BACHS_EMPLOYER_BRONZE_PRODUCT_ID`, `BACHS_EMPLOYER_PLATINUM_PRODUCT_ID`, `BACHS_EMPLOYER_SILVER_PRODUCT_ID`, `BACHS_TALENT_PUBLIC_PRODUCT_ID`                                                                                                                       | Legacy Stripe code; do not assume the unmounted handlers are active payment integrations. The backend automatically selects the Bachs API environment based on the API key prefix. Bachs product IDs must also be correctly configured for the relevant subscription plans. These IDs are passed into checkout creation through the existing provider-specific subscription configuration. They are different from Flutterwave payment plan IDs.                                                     |
+
 
 Changing environment variables requires restarting/redeploying the backend process. Provider credentials being present does not prove that a provider operation works.
+
 
 ## Authentication and access
 
 Talent and Employer register, verify their email and sign in through the respective signup endpoints and shared login; Admins use their own login. Password reset uses an emailed link. Protected API requests use `Authorization: Bearer <token>`; middleware verifies the account and role, and controllers apply ownership/status restrictions. Token expiration is 30 days for Talent/Employer and seven days for Admin. Suspended accounts have restricted access, including their own Support flow; deleted or invalid accounts cannot continue authenticated use. See `authMiddleware.js`, `accountAccess.js`, and route/controller checks for the exact policy.
 
 Paid and verified/publication rules govern Talent public visibility. Employer messaging requires an eligible active Silver or Platinum subscription; Bronze and Free do not gain access. The free/ineligible Employer job limit counts stored jobs, including certain deleted records; eligible paid plans have different limits. Check the current policy and server response instead of trusting frontend visibility alone.
+
+
+## Payment Provider Architecture
+
+QNDUIT supports two payment providers: Flutterwave and Bachs.
+
+Both providers support the subscription payment flow, but each has its own checkout creation and payment confirmation integration. Verified payments are processed through the same shared subscription lifecycle, which manages payment records, subscription activation and reconciliation.
+
+Bachs additionally supports recurring subscription synchronization, invoice processing and provider-side subscription plan updates.
 
 ## Workflows and limitations
 
@@ -222,6 +242,445 @@ returns 400 for non-boolean values. Omitting the field preserves the saved
 choice. Existing portfolios with no setting keep their current behavior and
 return `true`. The same Public Listing write requirement applies. A saved
 opt-out continues after eligibility ends and leaves publication unchanged.
+
+## Public bachs webhook endpoint:
+
+POST /api/payments/bachs/webhook
+
+## Supported Bachs Webhook Events
+
+Event
+
+Purpose
+
+collection.succeeded
+
+Processes successful hosted checkout collections.
+
+customer.subscription.created
+
+Synchronizes newly created Bachs subscriptions.
+
+customer.subscription.updated
+
+Synchronizes subscription status and provider-side changes.
+
+customer.subscription.deleted
+
+Processes confirmed subscription cancellation events.
+
+invoice.created
+
+Records and reconciles relevant invoices, including Employer upgrade invoices.
+
+invoice.paid
+
+Processes paid invoice events.
+
+invoice.payment_failed
+
+Synchronizes invoice payment failures.
+
+Unrecognized event types are ignored by the current webhook handler.
+
+## Payment Verification
+
+For a successful Bachs collection, the backend checks the provider event and its payment evidence before activating a QNDUIT subscription.
+
+The checks include:
+
+Successful provider collection status.
+
+A valid QNDUIT payment reference.
+
+A valid Bachs checkout ID matching the saved checkout.
+
+A valid provider charge ID.
+
+Valid product-cart information.
+
+A positive payment amount and valid currency.
+
+Matching provider, checkout and product evidence in the shared subscription lifecycle.
+
+The expected payment amount and currency.
+
+Unmatched or ambiguous payment references are not assigned to an account automatically. Such charges are retained for reconciliation.
+
+Webhook Idempotency and Retries
+
+Bachs webhook event IDs are persisted using the SubscriptionProviderEvent model.
+
+Events move through processing states, including:
+
+received
+
+processing
+
+processed
+
+ignored
+
+failed
+
+The handler claims events before processing them. Duplicate events that have already been handled are acknowledged without applying the same operation again.
+
+Failed or stale processing attempts can be retried. Events that are still being processed receive a retryable response instead of being treated as completed.
+
+## Employer Subscription Upgrades with Bachs
+
+QNDUIT includes a separate Employer subscription upgrade flow using the payment-upgrade-v1 execution policy.
+
+For Bachs-managed subscriptions, the backend submits the provider-side subscription plan update using the configured target product ID and immediate proration invoicing.
+
+The new QNDUIT plan is not activated merely because Bachs accepted the subscription update.
+
+The backend waits for the related invoice evidence, verifies the invoice and checks the current provider subscription against the expected upgrade operation. The upgrade is applied only after the required payment evidence has been confirmed.
+
+This protects the existing subscription from being upgraded prematurely when an invoice is still pending or payment has failed.
+
+# QNDUIT AI CV Rewrite
+
+## Architecture and stack
+
+QNDUIT also integrates the OpenAI Responses API for AI-powered CV rewriting. The backend extracts content from a Talent's saved Master CV, combines it with the supplied job description, and requests a structured, job-tailored CV. Generated versions are stored separately from the original resume and can be reviewed, edited and exported. AI processing is handled server-side; the OpenAI API key is never exposed to the frontend.
+
+## Technology stack
+
+| AI integration | OpenAI Responses API, structured outputs |
+
+## Configuration
+
+| Variables | Purpose / requirement |
+|---|---|
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | Backend-only OpenAI API authentication and model selection for CV Rewrite. Required for AI generation; never expose or commit the API key. |
+
+CV Rewrite sends extracted Master CV text and the relevant job description to the OpenAI Responses API for tailoring. The integration uses structured output and sets `store: false` on the API request. The API key and model configuration must remain in the backend environment. Do not add the key to frontend environment variables, browser requests, source files or Git. Missing or invalid OpenAI configuration prevents AI generation but does not disable existing resume upload, editing or management functionality.
+
+### AI CV Rewrite frontend
+
+QNDUIT provides an AI-powered CV Rewrite feature inside the Talent Resumes page. It creates a tailored CV for a specific job using the Talent's existing saved Master CV and the supplied job description.
+
+**Access and eligibility**
+
+- CV Rewrite is restricted to authenticated Talent accounts with the existing eligible Public Listing subscription entitlement.
+- The backend checks `status.eligibility.talentPublicProfile` through the existing subscription status service. The feature does not implement a separate payment or subscription verification system.
+- Requests that do not satisfy the existing entitlement check are rejected.
+- Generation also uses server-side rate limiting and concurrency protection.
+
+**CV source and generation**
+
+- The feature uses the currently active saved Master CV selected through the existing CV-selection service.
+- Existing resume selection rules are preserved; ambiguous or unsupported CV states do not result in an arbitrary file being selected.
+- The current extraction workflow supports PDF and DOCX documents. Legacy DOC files are not supported by the isolated text extraction parser.
+- The backend validates the stored CV asset, downloads the document under configured size and timeout limits, and extracts its content through the existing isolated parser.
+- The extracted CV content and supplied job title, company and job description are sent to the OpenAI Responses API.
+- AI responses use structured output and source-segment evidence references to help identify which extracted CV content supports generated claims.
+- Generated content should still be reviewed by the Talent. Evidence references are traceability information, not a guarantee that every AI-generated statement is factually correct.
+
+**Master CV protection and generated versions**
+
+- Generating a tailored CV does not overwrite, replace or modify the original Master CV.
+- Generated CVs are saved as separate `CvRewrite` records.
+- Each record retains the relevant source CV metadata and job information alongside its generated CV content, evidence references, warnings and revision information.
+- Talents can retrieve their generated CV history and open individual saved versions.
+- Access to a rewrite is restricted to its owning Talent account.
+
+**Editing and exports**
+
+- Talents can edit saved generated CV content without changing the original Master CV.
+- Editing uses revision checking to prevent a stale copy from silently overwriting a newer version.
+- Evidence references are retained only for unchanged content. Modified claims are identified as unverified and should be reviewed before use.
+- Generated versions can be exported as PDF or editable DOCX files.
+- Export operations use the saved generated CV content and do not require another AI generation request.
+
+**Operational and privacy considerations**
+
+- OpenAI credentials remain server-side.
+- The OpenAI Responses API request uses `store: false`.
+- Extracted CV content and job descriptions are sent to OpenAI for processing. Do not log full CV text, job descriptions, API credentials or other unnecessary personal information.
+- AI generation depends on a working OpenAI API connection and valid backend configuration.
+- The existing isolated CV parser remains separate from the AI integration. Do not introduce network access or AI calls into the parser worker.
+- Successful frontend or backend builds do not prove that the OpenAI API, CV extraction, generation, database persistence or export operations are working. Verify these workflows independently.
+
+## API reference
+
+
+| Method and path | Access | Purpose |
+|---|---|---|
+| `POST /cv-rewrite/generate` | Eligible T | Generate a job-tailored CV using the Talent's active saved Master CV and supplied job details. |
+| `GET /cv-rewrite` | Eligible T | Retrieve the authenticated Talent's generated CV history, with pagination. |
+| `GET /cv-rewrite/:rewriteId` | Eligible T | Retrieve an individual generated CV belonging to the authenticated Talent. |
+| `PATCH /cv-rewrite/:rewriteId` | Eligible T | Save edits to an owned generated CV using revision checking. |
+| `GET /cv-rewrite/:rewriteId/export/:format` | Eligible T | Export an owned generated CV as PDF or DOCX. |
+
+
+### CV Rewrite request and response behavior
+
+All endpoints use the `/api` prefix and require an authenticated Talent session with the existing CV Rewrite entitlement. Ownership checks prevent one Talent from retrieving, editing or exporting another Talent's generated CV.
+
+Generation accepts a job object containing the job title, company and description:
+
+```json
+{
+  "job": {
+    "title": "Backend Developer",
+    "company": "Example Technology Ltd",
+    "description": "Build and maintain backend services, APIs and database integrations."
+  }
+}
+```
+
+The backend obtains the source CV from the authenticated Talent's saved resume records. The client does not submit an arbitrary CV URL or select another Talent's file.
+
+History supports pagination through its limit and cursor parameters. Individual records can be retrieved independently.
+
+Editing requires the expected saved revision and the updated structured CV content:
+
+```json
+{
+  "expectedRevision": 1,
+  "content": {
+    "...": "Updated generated CV content"
+  }
+}
+```
+
+The content object must conform to the backend CV Rewrite model. Stale revisions are rejected rather than silently replacing newer edits. The server also identifies modified content for which the original evidence references can no longer be retained.
+
+Exports support `pdf` and `docx` as the format path parameter. Unsupported formats and unavailable records are rejected.
+
+All operations remain scoped to the authenticated Talent. A valid login alone does not grant access without the existing subscription entitlement.
+
+## Data and operational readiness
+
+
+| `CvRewrite` | Stores separately generated, job-tailored CV versions, source CV metadata, job snapshots, structured content, evidence references, warnings and revision information. Records are owned by individual Talent accounts. |
+
+
+CV Rewrite requires a working OpenAI API configuration, access to the existing saved Master CV asset, a functioning PDF/DOCX extraction environment and the required MongoDB model/index readiness. Verify source CV selection, extraction limits, OpenAI connectivity, structured output validation, ownership enforcement, revision handling and PDF/DOCX export before rollout. The feature does not replace the existing Resume model or its upload and editing workflows.
+
+## Verify the installation
+
+
+| CV Rewrite | Verify that an eligible Talent can generate a tailored CV from an active saved Master CV, retrieve generation history, open a saved version, edit it with revision checking, and export it as PDF and DOCX. Confirm that an ineligible Talent is denied access and that the original Master CV remains unchanged. |
+
+## Talent Testimonials & Credentials
+
+Allows Talent users with an active paid subscription to collect professional testimonials and showcase certifications, awards, and achievements on their public portfolios.
+
+### Features
+- Generate secure testimonial request links that expire after 14 days.
+- Allow clients, employers, colleagues, and collaborators to submit testimonials.
+- Review, approve, reject, and delete testimonials.
+- Store submissions as pending until approved by the Talent owner.
+- Create, update, publish, and delete professional credentials.
+- Support certification, award, and achievement records with optional verification URLs and dates.
+- Display only approved testimonials and published credentials on public portfolios.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-testimonials` | List testimonials with status filtering and pagination. |
+| POST | `/api/talents/portfolio-testimonial-requests` | Generate a testimonial request link. |
+| POST | `/api/talents/public/:username/testimonials/:token` | Submit a testimonial using a request link. |
+| PATCH | `/api/talents/portfolio-testimonials/:id/approve` | Approve a testimonial. |
+| PATCH | `/api/talents/portfolio-testimonials/:id/reject` | Reject a testimonial. |
+| DELETE | `/api/talents/portfolio-testimonials/:id` | Delete a testimonial. |
+| GET | `/api/talents/portfolio-credentials` | List credentials with status filtering. |
+| POST | `/api/talents/portfolio-credentials` | Create a credential. |
+| PATCH | `/api/talents/portfolio-credentials/:id` | Update a credential. |
+| DELETE | `/api/talents/portfolio-credentials/:id` | Delete a credential. |
+
+### Access & Security
+- Testimonial and credential management requires Talent authentication and an active paid subscription.
+- Public testimonial submissions require a valid, unused, unexpired request token and an eligible published portfolio.
+- Request tokens are securely generated and stored as SHA-256 hashes.
+- Each request link can be used only once.
+- Input validation, honeypot protection, and ownership checks protect submissions and management operations.
+- Credential expiry dates cannot precede issue dates.
+
+### Database Models
+- `TalentTestimonial` – Stores testimonial submissions and approval status.
+- `TalentTestimonialRequest` – Stores hashed request tokens, expiry, and usage status.
+- `TalentCredential` – Stores professional credentials and publication details.
+
+### Key Files
+- `controllers/talentPortfolioCredibilityController.js`
+- `routes/talentRoutes.js`
+- `models/TalentTestimonial.js`
+- `models/TalentTestimonialRequest.js`
+- `models/TalentCredential.js`
+- `services/portfolioShareRevision.js`
+
+## Talent Portfolio Engagement
+
+Allows Talent users with an active paid subscription to configure how visitors interact with their public portfolios.
+
+### Features
+- Retrieve existing portfolio engagement settings.
+- Enable or disable the public contact form.
+- Configure portfolio interaction preferences supported by the engagement settings.
+- Validate and normalize settings before saving.
+- Update the portfolio share revision when settings change to keep shared portfolio links consistent.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-engagement` | Retrieve the current engagement settings. |
+| PUT | `/api/talents/portfolio-engagement` | Update and save engagement settings. |
+
+### Access & Security
+- Requires Talent authentication and an active paid subscription.
+- Settings are restricted to the authenticated Talent account.
+- Invalid settings are rejected before being saved.
+
+### Key Files
+- `controllers/talentPortfolioEngagementController.js`
+- `routes/talentRoutes.js`
+- `utils/portfolioEngagement.js`
+- `models/Talent.js`
+
+## Talent Portfolio Enquiries
+
+Allows Talent users with an active paid subscription to receive and manage enquiries submitted through the contact form on their public portfolio.
+
+### Features
+- Enable or disable the public portfolio contact form.
+- Collect visitor names, email addresses, and messages.
+- View and manage enquiries in a private inbox.
+- Filter enquiries by new, read, and archived status.
+- Track unread enquiry counts.
+- Support cursor-based pagination for efficient inbox loading.
+- Protect public submissions with input validation and honeypot spam detection.
+- Enforce ownership and paid-subscription checks.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-engagement` | Retrieve portfolio engagement settings. |
+| PUT | `/api/talents/portfolio-engagement` | Update contact form settings. |
+| GET | `/api/talents/portfolio-enquiries` | Retrieve enquiries with status filtering and cursor pagination. |
+| PATCH | `/api/talents/portfolio-enquiries/:id` | Update an enquiry's status. |
+| POST | `/api/talents/public/:username/enquiries` | Submit an enquiry through a public portfolio. |
+
+### Access & Security
+- Engagement settings and inbox management require Talent authentication and an active paid subscription.
+- Public submissions are accepted only when the portfolio is published, eligible, and its contact form is enabled.
+- Enquiries are restricted to their respective portfolio owners.
+- Input validation and honeypot protection help prevent invalid and automated submissions.
+- Enquiry records use indexed queries for efficient filtering and pagination.
+
+### Database Model
+- `TalentEnquiry` – Stores visitor contact details, messages, enquiry status, and timestamps.
+
+### Key Files
+- `controllers/talentPortfolioEngagementController.js`
+- `routes/talentRoutes.js`
+- `models/TalentEnquiry.js`
+- `utils/portfolioEngagement.js`
+- `services/publicTalentAccess.js`
+
+## Talent Custom Domains
+
+Allows Talent users with an active paid subscription to connect a custom domain to their QNDUIT public portfolio using Cloudflare for SaaS.
+
+### Features
+- Connect a custom hostname to a Talent public portfolio.
+- Automatically register hostnames with Cloudflare.
+- Provide required DNS ownership and SSL validation records.
+- Verify domain ownership and track SSL provisioning.
+- Serve public portfolio profiles, metadata, and CVs through the connected domain.
+- Disconnect domains and release hostname claims.
+- Restrict each Talent account to one connected domain and prevent duplicate hostname claims.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/custom-domain` | Retrieve the connected domain and subscription eligibility. |
+| POST | `/api/talents/custom-domain` | Register a custom domain with Cloudflare. |
+| POST | `/api/talents/custom-domain/verify` | Check domain ownership and SSL activation status. |
+| DELETE | `/api/talents/custom-domain` | Disconnect the custom domain. |
+| GET | `/api/talents/custom-domain/public-domain` | Retrieve the public portfolio through the custom domain. |
+| GET | `/api/talents/custom-domain/public-domain/metadata` | Retrieve public portfolio metadata. |
+| GET | `/api/talents/custom-domain/public-domain/cvs/:cvId` | Retrieve a public CV through the custom domain. |
+
+### Access & Validation
+- Domain management requires Talent authentication.
+- Connecting and verifying a domain requires an active paid Talent subscription.
+- Public domain requests resolve through the HTTPS request origin and require an active, claimed domain and eligible published portfolio.
+- Only one domain can be claimed per Talent account, and each hostname can only be claimed once.
+- Domain activation requires successful hostname verification and SSL activation.
+
+### Database Model
+- `TalentCustomDomain` – Stores hostname ownership, Cloudflare registration, DNS records, verification status, SSL status, and activation details.
+
+### Key Files
+- `controllers/talentCustomDomainController.js`
+- `routes/talentCustomDomainRoutes.js`
+- `models/TalentCustomDomain.js`
+- `services/cloudflareSaasService.js`
+- `services/talentPublication.js`
+- `utils/normalizeDomain.js`
+
+## Talent Portfolio Versions
+
+Allows Talent users with an active paid subscription to create multiple targeted portfolio versions for different job roles using existing profile and Resume data.
+
+### Features
+- Create, update, publish, unpublish, and delete portfolio versions.
+- Set a unique title, URL slug, target role, and introduction.
+- Select projects, skills, experience, and education independently for each version.
+- Publish versions through dedicated public URLs.
+- Generate, revoke, and validate secure, time-limited unlisted sharing links.
+- Select which projects appear on the main public portfolio.
+- Include approved testimonials and published credentials in public versions.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-versions` | List portfolio versions. |
+| GET | `/api/talents/portfolio-versions/projects` | Get available content for selection. |
+| POST | `/api/talents/portfolio-versions` | Create a version. |
+| PATCH | `/api/talents/portfolio-versions/:id` | Update a version. |
+| POST | `/api/talents/portfolio-versions/:id/publish` | Publish a version. |
+| POST | `/api/talents/portfolio-versions/:id/unpublish` | Unpublish a version. |
+| DELETE | `/api/talents/portfolio-versions/:id` | Delete a version. |
+| GET | `/api/talents/public/:username/portfolio-versions/:slug` | Retrieve a published version. |
+| POST | `/api/talents/portfolio-versions/:id/unlisted-link` | Generate an unlisted link. |
+| DELETE | `/api/talents/portfolio-versions/:id/unlisted-link` | Revoke an unlisted link. |
+| GET | `/api/talents/unlisted/:token` | Access an unlisted version. |
+| GET | `/api/talents/portfolio-display` | Get main portfolio project selections. |
+| PUT | `/api/talents/portfolio-display` | Update main portfolio project selections. |
+
+### Access and Validation
+- Management and sharing require Talent authentication and an active paid subscription.
+- The main public portfolio must be published before publishing targeted versions or generating unlisted links.
+- Publishing requires a target role, an introduction of at least 20 characters, and at least one selected project.
+- Selections are validated against existing profile and Resume records.
+- Unlisted links use hashed tokens, expiry, and revision checks.
+
+### Database Models
+- `TalentPortfolioVersion`
+- `TalentPortfolioDisplay`
+- `Talent`
+- `Resume`
+- `TalentTestimonial`
+- `TalentCredential`
+
+### Key Files
+- `controllers/talentPortfolioVersionController.js`
+- `routes/talentRoutes.js`
+- `models/TalentPortfolioVersion.js`
+- `models/TalentPortfolioDisplay.js`
+- `utils/talentPortfolioVersions.js`
+- `services/publicTalentAccess.js`
+- `services/portfolioShareRevision.js`
 
 #### Public portfolio metadata for the Cloudflare Worker
 
