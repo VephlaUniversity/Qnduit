@@ -61,7 +61,10 @@ export function configuredIntroMerchants(env = process.env) {
   if (env.BACHS_API_KEY && env.BACHS_WEBHOOK_SECRET) {
     const settings = options("BACHS");
     merchants.bachs = {
-      ...createBachsIntroMerchant({ ...settings, verifyAgreement: verifyBachsAgreement }),
+      ...createBachsIntroMerchant({
+        ...settings, verifyAgreement: verifyBachsAgreement,
+        nativeTalentProductId: env.BACHS_API_KEY.trim().startsWith("sk_sandbox_") ? env.BACHS_SANDBOX_TALENT_TRIAL_PRODUCT_ID?.trim() : undefined,
+      }),
       checkoutEnabled: settings.checkoutEnabled,
     };
   }

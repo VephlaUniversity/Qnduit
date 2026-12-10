@@ -15,7 +15,7 @@ const stopNotifications = startNotificationReconciler();
 const stopAttachmentRecovery = startAttachmentRecovery();
 const stopSubscriptionConfirmations = startSubscriptionConfirmationRecovery();
 const stopDiscountReservations = startDiscountReservationRecovery();
-const stopIntroRenewals = startIntroRenewalWorker(
+const stopIntroRenewals = process.env.INTRO_RENEWAL_WORKER_DISABLED === "true" ? () => {} : startIntroRenewalWorker(
   () => app.locals.introOfferMerchant,
   (role, revised, provider) => introMerchantReady(introMerchantFor(app.locals.introOfferMerchant, provider), role, revised && role === "talent"),
 );

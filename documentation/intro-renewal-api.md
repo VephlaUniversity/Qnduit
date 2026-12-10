@@ -92,78 +92,74 @@ renewal reconciliation are preserved. Previously paid Talent subscribers
 with complete legacy monthly consent can continue their existing USD 5.99
 schedule. Legacy consent cannot authorize the revised offer.
 
-## Merchant sandbox verification before rollout
+## Provider test evidence and rollout gates
 
-- **Both providers** need verified, stable card identity across customers.
-  Verify that evidence is compatible across providers before allowing
-  cross-provider redemption. Confirm exact buyer-paid USD totals, without
-  fees or FX changing the consented charges. Establish recovery of
-  timed-out and terminal charges, soft-decline classification and webhook
-  delivery using the merchant sandbox.
-- **Flutterwave** needs approved no-charge hosted setup for Talent and
-  unattended USD tokenized renewals. Confirm whether the account accepts
-  USD 0.99 and whether a subsequent charge can run without customer
-  interaction. Verify the actual callback and requery evidence from that
-  merchant account, including the merchant country used for tokenized charges.
-- **Bachs** needs the saved-card and off-session permissions, working USD
-  setup and paid-save checkout, and provider evidence linking the saved
-  method to the original checkout. Confirm lookup after a lost charge
-  response, or verified collection delivery with the charge ID. Subscribe
-  to `payment_method.saved`, `checkout.completed`, `checkout.expired`, `collection.succeeded`
-  and `collection.failed`. Live callbacks require public HTTPS URLs.
-- The checked-in deployment template selects Bachs and leaves every Intro switch off.
+### Flutterwave Test Mode
 
-Local tests use simulated provider HTTP responses and signed local Bachs
-webhooks. They verify QNDUIT's provider routing, consented amounts,
-activation, renewal and recovery logic. Merchant permissions and live
-delivery remain outside that evidence.
+Keep both `FLUTTERWAVE_INTRO_TALENT_ENABLED` and
+`FLUTTERWAVE_INTRO_EMPLOYER_ENABLED` set to `false`. Regular Talent Public
+Listing and Employer Bronze purchases completed through hosted Test Mode
+checkout. Server-side verification matched each transaction reference,
+USD amount, and plan before activating access.
 
+- Employer Intro verified a successful USD 1.00 upfront transaction with
+  a saved card token. The fixed Bronze payment plan was USD 6.99 monthly.
+  `GET /v3/subscriptions` returned HTTP 400,
+  “Service error. Please contact support.” Email, transaction, plan, and
+  next-due date filters all returned the same error. Neither subscription
+  linkage nor the first charge date was established. Ask Flutterwave for
+  the merchant-supported way to set the first invoice at +48 hours,
+  retain the monthly interval, and retrieve the resulting subscription
+  and next billing date.
+- Talent's USD 0.00 Standard checkout request returned a hosted link,
+  but the hosted page displayed “Invalid parameter (`amount`): Kindly
+  terminate this session and reconfirm the data.” It did not offer a card
+  form. Verification by reference returned HTTP 400, “No transaction
+  was found for this id.” Ask Flutterwave for a supported no-charge
+  hosted card enrollment, off-session USD agreement evidence, and the
+  same +48-hour first-billing capability for USD 1.99 monthly.
 
-## Railway backend variables
+### Bachs Sandbox
 
-For Bachs, retain the deployed `BACHS_API_KEY`, `BACHS_WEBHOOK_SECRET` and
-the four existing `BACHS_*_PRODUCT_ID` values. Preserve the existing
-`BACKEND_URL` and `FRONTEND_URL` HTTPS values. Confirm exact USD buyer
-charges, saved-card/off-session support and signed fingerprint delivery
-before enabling the switches below.
+The native Sandbox experiments used a disposable local preview and
+fixture card identities. Bachs verified a no-charge Talent trial and
+scheduled USD 1.99 monthly. Mixed Employer carts supported a USD 1.00
+upfront base price and a two-day trial of the selected recurring product.
+The hosted Sandbox quoted the buyer's gross amount and the quote API
+itemized the fee. The hosted page showed the gross total and offer base
+but did not separately label the processing fee. Submitted Sandbox
+checkouts matched the underlying quote and yielded linked provider
+subscriptions at the selected monthly prices.
 
-```dotenv
-SUBSCRIPTION_PAYMENT_PROVIDER=bachs
-INTRO_CARD_IDENTITY_KEY=<64 hex characters, generated once and kept stable>
-BACHS_INTRO_TALENT_ENABLED=true
-BACHS_INTRO_EMPLOYER_ENABLED=true
-BACHS_INTRO_TALENT_SETUP_CONFIRMED=true
-BACHS_INTRO_RENEWALS_CONFIRMED=true
-BACHS_INTRO_CARD_IDENTITY_CONFIRMED=true
-BACHS_INTRO_FINGERPRINT_FIELD=card_fingerprint
-BACHS_INTRO_RETRYABLE_DECLINE_CODES=<comma-separated merchant-verified codes>
-FLUTTERWAVE_INTRO_TALENT_ENABLED=false
-FLUTTERWAVE_INTRO_EMPLOYER_ENABLED=false
-```
+An accelerated, separate Silver trial produced a verified USD 8.99 paid
+invoice and a signed `invoice.paid` event. The local trial boundary
+needed reconciliation because the paid period started early. An
+isolated synthetic signed invoice at the original trial boundary
+automatically transitioned Platinum Intro to paid Silver. Existing
+unmodified Sandbox renewal schedules remain scheduled until a paid
+invoice is verified.
 
-The fingerprint example assumes the merchant confirms that exact signed
-event field. The supported paths are `card_fingerprint` and
-`card.fingerprint`. Bachs's public saved-card example omits a fingerprint.
-Keep the affected checkout switches off until Bachs confirms the field
-and the activation evidence. Keep the decline-code variable empty until
-codes are confirmed. Only those codes qualify for an automatic retry.
+Three signed `payment_method.saved` events exposed
+`data.payment_method_id`, which differed across two customers using
+the same Sandbox test card. No `card_fingerprint` or
+`card.fingerprint` was present. Keep merchant Intro gates closed until
+Bachs confirms a stable cross-customer card identifier and the native
+billing integration has been verified without fixture overrides.
+Cross-provider card identity remains unverified.
 
-For a Flutterwave-only test, set `SUBSCRIPTION_PAYMENT_PROVIDER=flutterwave`.
-Keep the existing `FLW_SECRET_KEY`, `FLW_SECRET_HASH` and
-`FLW_*_PLAN_ID` values for regular checkout. Employer Intro requires
-`FLUTTERWAVE_INTRO_EMPLOYER_ENABLED=true`,
-`FLUTTERWAVE_INTRO_RENEWALS_CONFIRMED=true`,
-`FLUTTERWAVE_INTRO_CARD_IDENTITY_CONFIRMED=true`,
-`FLUTTERWAVE_INTRO_FINGERPRINT_FIELD` set to the verified response field,
-`FLUTTERWAVE_INTRO_MERCHANT_COUNTRY` set to the merchant's two-letter
-country code, and the stable shared identity key. Optionally set
-`FLUTTERWAVE_INTRO_RETRYABLE_DECLINE_CODES` to verified values.
-Talent has independent `FLUTTERWAVE_INTRO_TALENT_ENABLED` and
-`FLUTTERWAVE_INTRO_TALENT_SETUP_CONFIRMED` controls. Those variables
-cannot supply a hosted no-charge setup adapter. The role remains
-unavailable until an approved adapter is registered.
+### Deployment boundaries
 
-To switch back, set `SUBSCRIPTION_PAYMENT_PROVIDER=bachs`. Keep both
-providers' credentials, webhook subscriptions, capability confirmations
-and identity key configured for outstanding checkouts and renewals.
-Apply the Railway variable changes by deploying the backend service.
+The checked-in template selects Bachs for regular checkout and keeps
+the Intro switches off. Retain the configured provider credentials and
+webhook endpoints for existing subscriptions when switching the default
+provider. Existing renewal and callback reconciliation uses the stored
+provider. `INTRO_RENEWAL_WORKER_DISABLED=true` disables the legacy QNDUIT
+charge worker for the isolated native-provider preview. Native payment
+reconciliation uses provider events.
+
+The local provider switch regressions use simulated provider HTTP
+responses and synthetic signed events. They exercise account-level
+payment guards, callback and event correlation, renewal ownership and
+replay. Test Mode checkouts and the separate Bachs Sandbox invoice are
+provider-observed evidence. The preview adapters, disposable fixture
+identities, and local credentials are outside the repository.

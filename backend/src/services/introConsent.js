@@ -2,8 +2,9 @@ import { EMPLOYER_PLANS } from "../config/employerPlans.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 
 export const introVersion = "intro-usd-v3";
+export const bachsEmployerSandboxVersion = "intro-bachs-sandbox-usd-v1";
 
-export function introTermsFor(role, renewalPlan) {
+export function introTermsFor(role, renewalPlan, bachsEmployerSandbox = false) {
   if (typeof renewalPlan !== "string") return null;
   const talent = role === "talent" && renewalPlan === "public";
   const plan = role === "employer" && Object.hasOwn(EMPLOYER_PLANS, renewalPlan)
@@ -13,8 +14,8 @@ export function introTermsFor(role, renewalPlan) {
   const price = (renewalMinor / 100).toFixed(2);
   const tier = talent ? "" : ` for ${renewalPlan[0].toUpperCase()}${renewalPlan.slice(1)}`;
   return {
-    version: introVersion, role, renewalPlan, trialPlan: talent ? "public" : "platinum",
-    currency: "USD", initialMinor: talent ? 0 : 99, renewalMinor, introHours: 48, interval: "monthly",
+    version: bachsEmployerSandbox ? bachsEmployerSandboxVersion : introVersion, role, renewalPlan, trialPlan: talent ? "public" : "platinum",
+    currency: "USD", initialMinor: talent ? 0 : bachsEmployerSandbox ? 100 : 99, renewalMinor, introHours: 48, interval: "monthly",
     authorization: `I authorize a $${price} USD charge${tier} when the 2-day ${talent ? "free trial" : "intro"} ends and every month after that until I cancel.`,
   };
 }
@@ -31,7 +32,7 @@ export function hasLegacyTalentMonthlyConsent(consent) {
 }
 
 export function hasCurrentIntroConsent(consent, role) {
-  const terms = introTermsFor(role, consent?.renewalPlan);
+  const terms = introTermsFor(role, consent?.renewalPlan, role === "employer" && consent?.version === bachsEmployerSandboxVersion);
   return Boolean(terms && consent?.acceptedAt instanceof Date && Number.isFinite(consent.acceptedAt.getTime()) &&
     Object.entries(terms).every(([field, value]) => consent[field] === value));
 }

@@ -1,3 +1,4 @@
+import { cancelBachsTrialSubscription } from "../utils/bachs.js";
 import { randomUUID } from "node:crypto";
 import { hasCurrentIntroConsent, hasLegacyTalentMonthlyConsent, introVersion } from "./introConsent.js";
 import { IntroOfferAttempt } from "../models/IntroOffer.js";
@@ -248,7 +249,7 @@ export async function runIntroRenewals({ gateway, gatewayForProvider = provider 
     .map(role => ({ role, "consent.version": introVersion, ...(provider === "bachs"
       ? { provider } : { provider: { $in: [null, "flutterwave"] } }) })));
   const due = await IntroOfferAttempt.find({
-    ...providerFilter, status: "redeemed", "renewal.dueAt": { $lte: now }, "renewal.consentRequiredAt": { $exists: false },
+    ...providerFilter, bachsTrialProductId: { $exists: false }, status: "redeemed", "renewal.dueAt": { $lte: now }, "renewal.consentRequiredAt": { $exists: false },
     ...(held.length && { $nor: held }),
   })
     .sort({ "renewal.dueAt": 1 }).limit(limit).lean();
@@ -282,6 +283,15 @@ export async function stopIntroRenewal({ role, accountId, now = new Date() }) {
       throw Object.assign(new Error("No intro renewal schedule was found."), {
         status: 409, code: "SUBSCRIPTION_INTRO_RENEWAL_MISSING",
       });
+    }
+    if (offer.bachsTrialProductId && !subscription.cancelAtPeriodEnd && subscription.status !== "canceled") {
+      const result = await cancelBachsTrialSubscription(subscription.providerSubscriptionId);
+      if ((result?.subscription_id ?? result?.id) !== subscription.providerSubscriptionId ||
+          result.customer?.customer_id !== subscription.providerCustomerId ||
+          (result.product_id ?? result.product?.product_id ?? result.product?.id) !== offer.bachsTrialProductId ||
+          !(result.cancel_at_period_end === true || result.status === "canceled")) {
+        throw Object.assign(new Error("Bachs has not confirmed cancellation."), { status: 502 });
+      }
     }
     if (!subscription.cancelAtPeriodEnd && subscription.status !== "canceled") {
       const keepAccess = subscription.status === "active" && subscription.currentPeriodEnd > now && !subscription.endedAt;

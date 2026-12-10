@@ -21,7 +21,7 @@ export const handleFlutterwaveWebhook = async (req, res) => {
       // without a known reference require reconciliation, never an email match.
       const matches = [];
       for (const [role, Payment] of [["talent", TalentPayment], ["employer", EmployerPayment]]) {
-        const payment = await Payment.findOne({ txRef: transaction.tx_ref }).select("_id type metadata.introRenewalRef").lean();
+        const payment = await Payment.findOne({ txRef: transaction.tx_ref, provider: { $in: ["flutterwave", null] } }).select("_id type metadata.introRenewalRef").lean();
         if (payment) matches.push({ role, paymentId: payment._id, type: payment.type, offerRef: payment.metadata?.introRenewalRef });
       }
       if (matches.length !== 1) {

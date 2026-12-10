@@ -1,6 +1,6 @@
 import flutterwave from "../utils/flutterwave.js";
 import {
-  createBachsCheckoutSession, createBachsCustomer, createBachsSavedCardCharge, getBachsCheckoutSession, getBachsPayment,
+  createBachsCheckoutSession, createBachsCustomer, createBachsSavedCardCharge, getBachsCheckoutSession, getBachsPayment, getBachsSubscription, findBachsSubscriptionsForCheckout,
 } from "../utils/bachs.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { isFlutterwaveHostedCheckoutUrl } from "./discountCheckoutGateway.js";
@@ -13,7 +13,9 @@ export function isIntroCheckoutUrl(provider, value) {
   if (provider === "flutterwave") return isFlutterwaveHostedCheckoutUrl(value);
   try {
     const url = new URL(value);
-    return provider === "bachs" && url.origin === "https://checkout.bachs.io" &&
+    const validOrigin = url.origin === "https://checkout.bachs.io" ||
+      (url.origin === "https://sandbox-checkout.bachs.io" && process.env.BACHS_API_KEY?.trim().startsWith("sk_sandbox_"));
+    return provider === "bachs" && validOrigin &&
       !url.username && !url.password && url.pathname.startsWith("/c/");
   } catch { return false; }
 }
@@ -42,14 +44,14 @@ export async function verifyBachsIntroPayment(id) {
 // belongs to the returned customer and has a confirmed cross-account identity.
 export function createBachsIntroMerchant({
   verifyAgreement, resolveChargeId, cardIdentityKey, automaticRenewalConfirmed,
-  noChargeCardSetupConfirmed, crossAccountIdentityConfirmed, isRetryableDecline = () => false,
+  noChargeCardSetupConfirmed, crossAccountIdentityConfirmed, nativeTalentProductId, isRetryableDecline = () => false,
 }) {
   return {
-    provider: "bachs", cardIdentityKey, noChargeCardSetupConfirmed, crossAccountIdentityConfirmed,
+    provider: "bachs", cardIdentityKey, noChargeCardSetupConfirmed, crossAccountIdentityConfirmed, nativeTalentProductId,
     automaticRenewalConfirmed: automaticRenewalConfirmed === true && typeof verifyAgreement === "function",
     cardIdentity: result => result.cardIdentity,
     checkout: {
-      async start({ txRef, email, redirectUrl, terms, bindCustomer }) {
+      async start({ txRef, email, redirectUrl, terms, bindCustomer, bachsTrialProductId }) {
         const customer = await createBachsCustomer({ email, metadata: { intro_ref: txRef } }, `${txRef}-customer`);
         if (!customer?.customer_id) return { state: "unconfirmed" };
         if (!await bindCustomer(customer.customer_id)) return { state: "rejected" };
@@ -57,8 +59,12 @@ export function createBachsIntroMerchant({
         cancelUrl.searchParams.set("cancelled", "1");
         const checkout = await createBachsCheckoutSession({
           customer: { customer_id: customer.customer_id },
-          reference: txRef, save_payment_method: true, payment_method_types: ["USD_CARD"],
-          ...(terms.initialMinor ? { pricing: { currency: "USD", amount: (terms.initialMinor / 100).toFixed(2) } } : {}),
+          reference: txRef, payment_method_types: ["USD_CARD"],
+          ...(bachsTrialProductId
+            ? { product_cart: [{ product_id: bachsTrialProductId, quantity: 1 }], billing_currency: "USD" }
+            : { save_payment_method: true, ...(terms.initialMinor ? {
+              pricing: { currency: "USD", amount: (terms.initialMinor / 100).toFixed(2) },
+            } : {}) }),
           success_url: redirectUrl, cancel_url: cancelUrl.href,
         }, { idempotencyKey: `${txRef}-checkout` });
         return { state: "ready", checkoutUrl: checkout.checkout_url, providerCheckoutId: checkout.checkout_id };
@@ -68,7 +74,12 @@ export function createBachsIntroMerchant({
         if (checkout?.checkout_id !== attempt.providerCheckoutId || checkout.reference !== attempt._id) return null;
         if (["cancelled", "expired"].includes(checkout.status) &&
             checkout.charge == null && checkout.subscription == null &&
-            [null, "canceled"].includes(checkout.payment_status)) return { status: "closed" };
+            ([null, "canceled"].includes(checkout.payment_status) ||
+              attempt.bachsTrialProductId && checkout.payment_status === "requires_payment_method")) return { status: "closed" };
+        if (attempt.bachsTrialProductId) {
+          if (checkout.status !== "completed") return null;
+          return verifyBachsNativeTrial({ checkout, attempt, verifyAgreement, savedEvidence });
+        }
         const setup = attempt.role === "talent";
         if (checkout.status !== "completed" || checkout.subscription != null || checkout.recurring != null ||
             (checkout.mode && checkout.mode !== (setup ? "setup" : "payment")) || typeof verifyAgreement !== "function") return null;
@@ -143,5 +154,55 @@ export function createFlutterwaveIntroMerchant({
       },
       isRetryableDecline,
     },
+  };
+}
+
+async function verifyBachsNativeTrial({ checkout, attempt, verifyAgreement, savedEvidence }) {
+  const blocked = field => ({ status: "awaiting_evidence", field });
+  if (checkout.mode !== "subscription") return blocked("checkout.mode");
+  if (!["no_payment_required", "succeeded"].includes(checkout.payment_status)) return blocked("checkout.payment_status");
+  if (checkout.currency !== "USD") return blocked("checkout.currency");
+  if (checkout.amount == null || usdMinorUnits(checkout.amount) !== 0) return blocked("checkout.amount");
+  if (checkout.charge != null && (checkout.charge.amount == null || checkout.charge.amount_paid == null ||
+      usdMinorUnits(checkout.charge.amount) !== 0 || usdMinorUnits(checkout.charge.amount_paid) !== 0 ||
+      checkout.charge.currency !== "USD")) return blocked("checkout.charge");
+  if ((checkout.customer?.customer_id ?? checkout.customer?.id) !== attempt.providerCustomerId) return blocked("checkout.customer.customer_id");
+  let subscriptionId = checkout.subscription?.subscription_id ?? checkout.subscription?.id;
+  if (!subscriptionId) {
+    const matches = await findBachsSubscriptionsForCheckout(attempt.providerCustomerId, checkout.checkout_id);
+    if (matches.length !== 1) return blocked("subscription.metadata.checkout_id");
+    subscriptionId = matches[0].subscription_id ?? matches[0].id;
+  }
+  if (typeof subscriptionId !== "string" || !subscriptionId) return blocked("subscription.subscription_id");
+  const subscription = await getBachsSubscription(subscriptionId);
+  if ((subscription?.subscription_id ?? subscription?.id) !== subscriptionId) return blocked("subscription.subscription_id");
+  if (subscription.customer?.customer_id !== attempt.providerCustomerId) return blocked("subscription.customer.customer_id");
+  if (subscription.metadata?.checkout_id !== checkout.checkout_id) return blocked("subscription.metadata.checkout_id");
+  if ((subscription.product_id ?? subscription.product?.product_id ?? subscription.product?.id) !== attempt.bachsTrialProductId)
+    return blocked("subscription.product");
+  if (subscription.status !== "trialing") return blocked("subscription.status");
+  if (subscription.currency !== "USD") return blocked("subscription.currency");
+  if (usdMinorUnits(subscription.amount) !== attempt.consent.renewalMinor) return blocked("subscription.amount");
+  if (subscription.quantity !== 1) return blocked("subscription.quantity");
+  if (subscription.billing_cycle?.interval !== "month" || subscription.billing_cycle.frequency !== 1) return blocked("subscription.billing_cycle");
+  if (subscription.collection_method !== "charge_automatically") return blocked("subscription.collection_method");
+  if (subscription.cancel_at_period_end !== false || subscription.canceled_at != null) return blocked("subscription.cancel_at_period_end");
+  const start = Date.parse(checkout.completed_at);
+  const end = Date.parse(subscription.trial_end);
+  if (!Number.isFinite(start)) return blocked("checkout.completed_at");
+  // Bachs timestamps the trial schedule and checkout completion separately.
+  if (!Number.isFinite(end) || Math.abs(end - start - attempt.consent.introHours * 3_600_000) > 1000)
+    return blocked("subscription.trial_end");
+  if (Date.parse(subscription.next_billed_at) !== end) return blocked("subscription.next_billed_at");
+  if (end <= Date.now()) return blocked("subscription.trial_end");
+  const agreement = await verifyAgreement({ checkout, attempt, savedEvidence });
+  if (!agreement) return blocked("payment_method.saved linked to checkout customer");
+  if (agreement.unavailable || !agreement.cardIdentity) return blocked("payment_method.saved configured card fingerprint");
+  if (!agreement.paymentMethodId) return blocked("payment_method.saved.payment_method_id");
+  return {
+    provider: "bachs", status: "successful", id: checkout.checkout_id, tx_ref: checkout.reference,
+    checkoutId: checkout.checkout_id, amount: 0, currency: "USD", payment_type: "card",
+    agreement: { customerId: agreement.customerId, paymentMethodId: agreement.paymentMethodId },
+    cardIdentity: agreement.cardIdentity, nativeTrial: { subscriptionId, start: new Date(start), end: new Date(end) },
   };
 }

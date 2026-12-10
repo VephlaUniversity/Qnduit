@@ -54,7 +54,7 @@ export function IntroAction({ offer, plan }) {
   const terms = offer.options[plan];
   if (!terms) return null;
   const days = terms.introHours / 24;
-  const initial = money(terms.initialMinor, terms.currency, 0);
+  const initial = money(terms.initialMinor, terms.currency, terms.version === "intro-bachs-sandbox-usd-v1" ? 2 : 0);
   const talent = offer.role === "talent";
   return <div className="space-y-2" onClick={event => event.stopPropagation()}>
     <p className="text-sm leading-snug text-blue-100">
@@ -80,7 +80,8 @@ function CheckoutDialog({ offer, terms }) {
   const talent = terms.role === "talent";
   const plan = talent ? "Public Listing" : employerPlanName(terms.renewalPlan);
   const days = terms.introHours / 24;
-  const initial = money(terms.initialMinor, terms.currency, 0);
+  const sandboxEmployer = terms.version === "intro-bachs-sandbox-usd-v1";
+  const initial = money(terms.initialMinor, terms.currency, sandboxEmployer ? 2 : 0);
   const monthly = money(terms.renewalMinor, terms.currency);
 
   async function begin(event) {
@@ -124,7 +125,7 @@ function CheckoutDialog({ offer, terms }) {
         </label>
         <button type="submit" disabled={!accepted || pending || offer.blocked}
           className="min-h-11 w-full rounded-lg bg-blue-600 px-4 font-semibold text-white enabled:hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 disabled:bg-[#274779] disabled:text-blue-100">
-          {pending ? "Opening checkout…" : talent ? "Continue to card setup" : "Continue to card checkout"}
+          {pending ? "Opening checkout…" : talent ? "Continue to card setup" : sandboxEmployer ? "Review checkout" : "Continue to card checkout"}
         </button>
         {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
       </form>

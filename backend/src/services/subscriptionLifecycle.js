@@ -1520,6 +1520,36 @@ export async function syncBachsSubscription({
 
   if (upgradeResult) return upgradeResult;
 
+  const native = data?.subscription_id && await TalentSubscription.findOne({
+    provider: "bachs", providerSubscriptionId: data.subscription_id, introOfferRef: { $type: "string" },
+  }).select("+introOfferRef").lean();
+  if (native) {
+    const offer = await IntroOfferAttempt.findOne({
+      _id: native.introOfferRef, bachsTrialProductId: native.providerProductId,
+    }).lean();
+    if (offer?.bachsTrialProductId) {
+      if (data.customer?.customer_id !== native.providerCustomerId || data.product_id !== native.providerProductId) {
+        return { synced: false, reason: "native_trial_subscription_identity_mismatch" };
+      }
+      if (data.cancel_at_period_end === true || data.status === "canceled") {
+        await serialized("talent", native.talent, async ({ Subscription, session }) => {
+          const current = await Subscription.findOne({
+            _id: native._id, provider: "bachs", providerSubscriptionId: data.subscription_id,
+            introOfferRef: offer._id,
+          }).session(session);
+          if (!current) return;
+          current.cancelAtPeriodEnd = true;
+          current.canceledAt ??= validProviderDate(data.canceled_at) ?? validProviderDate(eventCreatedAt);
+          await current.save({ session });
+          await IntroOfferAttempt.updateOne({ _id: offer._id, "renewal.stoppedAt": { $exists: false } }, {
+            $set: { "renewal.stoppedAt": current.canceledAt }, $unset: { "renewal.dueAt": "" },
+          }, { session });
+        });
+      }
+      return { synced: true, reason: "native_trial_access_uses_verified_checkout_and_invoices" };
+    }
+  }
+
   const metadata = data?.metadata || {};
 
   const role = metadata.role;
@@ -1927,6 +1957,7 @@ export async function syncBachsInvoice({
       Account,
       Subscription,
       Payment,
+      state,
       session,
     }) => {
       const current = await Subscription.findOne({
@@ -1934,7 +1965,7 @@ export async function syncBachsInvoice({
         [role]: accountId,
         provider: "bachs",
         providerSubscriptionId: subscriptionId,
-      }).session(session);
+      }).select("+introOfferRef").session(session);
 
       if (!current) {
         return {
@@ -2007,11 +2038,16 @@ export async function syncBachsInvoice({
         };
       }
 
+      const nativeOffer = current.introOfferRef && await IntroOfferAttempt.findOne({
+        _id: current.introOfferRef, role, account: accountId, status: "redeemed",
+        provider: "bachs", bachsTrialProductId: current.providerProductId,
+      }).session(session);
+      const expectedMinor = nativeOffer ? nativeOffer.consent.renewalMinor : amountInCents(payment.amount);
       if (
         payment.metadata?.providerProductId !==
           current.providerProductId ||
         payment.currency !== data.currency ||
-        amountInCents(payment.amount) !== totalMinor
+        expectedMinor !== totalMinor
       ) {
         return {
           synced: false,
@@ -2047,6 +2083,34 @@ export async function syncBachsInvoice({
           replayed: true,
           reason: "invoice_period_is_stale",
         };
+      }
+
+      if (nativeOffer) {
+        const reference = `BACHS-INVOICE-${invoiceId}`;
+        if (await Payment.exists({ txRef: reference }).session(session)) {
+          return { synced: true, replayed: true, reason: "invoice_already_paid" };
+        }
+        if (periodStart < currentPeriodEnd) {
+          return { synced: true, replayed: true, reason: "invoice_period_already_covered" };
+        }
+        if (isPaid) {
+          const [renewal] = await Payment.create([{
+            [role]: accountId, provider: "bachs", type: "subscription_renewal",
+            plan: nativeOffer.consent.renewalPlan, currency: data.currency, amount: totalMinor / 100,
+            txRef: reference, transactionId: invoiceId, status: "successful",
+            activationOutcome: "activated", paidAt: providerEventDate,
+            metadata: { providerProductId: current.providerProductId, providerSubscriptionId: subscriptionId },
+          }], { session });
+          current.plan = nativeOffer.consent.renewalPlan;
+          current.lastTxRef = renewal.txRef;
+          current.lastTransactionId = renewal.transactionId;
+          current.introExpiresAt = undefined;
+          current.graceEndsAt = undefined;
+          if (!nativeOffer.renewal.stoppedAt && !current.cancelAtPeriodEnd) nativeOffer.renewal.dueAt = periodEnd;
+          await nativeOffer.save({ session });
+          await Lifecycle.updateOne({ _id: state._id },
+            { $set: { activePayment: renewal._id } }, { session });
+        }
       }
 
       current.providerEventCreatedAt = providerEventDate;
@@ -2543,7 +2607,7 @@ export async function applyProviderSubscriptionCancellation({ txRef, transaction
   if (typeof txRef !== "string" || !txRef) return { applied: false, reason: "unlinked_provider_subscription" };
   const matches = [];
   for (const role of Object.keys(adapters)) {
-    const payment = await adapters[role].Payment.findOne({ txRef, ...(transactionId ? { transactionId: String(transactionId) } : {}) }).lean();
+    const payment = await adapters[role].Payment.findOne({ txRef, provider: { $in: ["flutterwave", null] }, ...(transactionId ? { transactionId: String(transactionId) } : {}) }).lean();
     if (payment) matches.push({ role, payment });
   }
   if (matches.length !== 1) return { applied: false, reason: "unmatched_or_ambiguous_provider_event" };
