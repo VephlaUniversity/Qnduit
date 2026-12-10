@@ -465,6 +465,223 @@ CV Rewrite requires a working OpenAI API configuration, access to the existing s
 
 | CV Rewrite | Verify that an eligible Talent can generate a tailored CV from an active saved Master CV, retrieve generation history, open a saved version, edit it with revision checking, and export it as PDF and DOCX. Confirm that an ineligible Talent is denied access and that the original Master CV remains unchanged. |
 
+## Talent Testimonials & Credentials
+
+Allows Talent users with an active paid subscription to collect professional testimonials and showcase certifications, awards, and achievements on their public portfolios.
+
+### Features
+- Generate secure testimonial request links that expire after 14 days.
+- Allow clients, employers, colleagues, and collaborators to submit testimonials.
+- Review, approve, reject, and delete testimonials.
+- Store submissions as pending until approved by the Talent owner.
+- Create, update, publish, and delete professional credentials.
+- Support certification, award, and achievement records with optional verification URLs and dates.
+- Display only approved testimonials and published credentials on public portfolios.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-testimonials` | List testimonials with status filtering and pagination. |
+| POST | `/api/talents/portfolio-testimonial-requests` | Generate a testimonial request link. |
+| POST | `/api/talents/public/:username/testimonials/:token` | Submit a testimonial using a request link. |
+| PATCH | `/api/talents/portfolio-testimonials/:id/approve` | Approve a testimonial. |
+| PATCH | `/api/talents/portfolio-testimonials/:id/reject` | Reject a testimonial. |
+| DELETE | `/api/talents/portfolio-testimonials/:id` | Delete a testimonial. |
+| GET | `/api/talents/portfolio-credentials` | List credentials with status filtering. |
+| POST | `/api/talents/portfolio-credentials` | Create a credential. |
+| PATCH | `/api/talents/portfolio-credentials/:id` | Update a credential. |
+| DELETE | `/api/talents/portfolio-credentials/:id` | Delete a credential. |
+
+### Access & Security
+- Testimonial and credential management requires Talent authentication and an active paid subscription.
+- Public testimonial submissions require a valid, unused, unexpired request token and an eligible published portfolio.
+- Request tokens are securely generated and stored as SHA-256 hashes.
+- Each request link can be used only once.
+- Input validation, honeypot protection, and ownership checks protect submissions and management operations.
+- Credential expiry dates cannot precede issue dates.
+
+### Database Models
+- `TalentTestimonial` – Stores testimonial submissions and approval status.
+- `TalentTestimonialRequest` – Stores hashed request tokens, expiry, and usage status.
+- `TalentCredential` – Stores professional credentials and publication details.
+
+### Key Files
+- `controllers/talentPortfolioCredibilityController.js`
+- `routes/talentRoutes.js`
+- `models/TalentTestimonial.js`
+- `models/TalentTestimonialRequest.js`
+- `models/TalentCredential.js`
+- `services/portfolioShareRevision.js`
+
+## Talent Portfolio Engagement
+
+Allows Talent users with an active paid subscription to configure how visitors interact with their public portfolios.
+
+### Features
+- Retrieve existing portfolio engagement settings.
+- Enable or disable the public contact form.
+- Configure portfolio interaction preferences supported by the engagement settings.
+- Validate and normalize settings before saving.
+- Update the portfolio share revision when settings change to keep shared portfolio links consistent.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-engagement` | Retrieve the current engagement settings. |
+| PUT | `/api/talents/portfolio-engagement` | Update and save engagement settings. |
+
+### Access & Security
+- Requires Talent authentication and an active paid subscription.
+- Settings are restricted to the authenticated Talent account.
+- Invalid settings are rejected before being saved.
+
+### Key Files
+- `controllers/talentPortfolioEngagementController.js`
+- `routes/talentRoutes.js`
+- `utils/portfolioEngagement.js`
+- `models/Talent.js`
+
+## Talent Portfolio Enquiries
+
+Allows Talent users with an active paid subscription to receive and manage enquiries submitted through the contact form on their public portfolio.
+
+### Features
+- Enable or disable the public portfolio contact form.
+- Collect visitor names, email addresses, and messages.
+- View and manage enquiries in a private inbox.
+- Filter enquiries by new, read, and archived status.
+- Track unread enquiry counts.
+- Support cursor-based pagination for efficient inbox loading.
+- Protect public submissions with input validation and honeypot spam detection.
+- Enforce ownership and paid-subscription checks.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-engagement` | Retrieve portfolio engagement settings. |
+| PUT | `/api/talents/portfolio-engagement` | Update contact form settings. |
+| GET | `/api/talents/portfolio-enquiries` | Retrieve enquiries with status filtering and cursor pagination. |
+| PATCH | `/api/talents/portfolio-enquiries/:id` | Update an enquiry's status. |
+| POST | `/api/talents/public/:username/enquiries` | Submit an enquiry through a public portfolio. |
+
+### Access & Security
+- Engagement settings and inbox management require Talent authentication and an active paid subscription.
+- Public submissions are accepted only when the portfolio is published, eligible, and its contact form is enabled.
+- Enquiries are restricted to their respective portfolio owners.
+- Input validation and honeypot protection help prevent invalid and automated submissions.
+- Enquiry records use indexed queries for efficient filtering and pagination.
+
+### Database Model
+- `TalentEnquiry` – Stores visitor contact details, messages, enquiry status, and timestamps.
+
+### Key Files
+- `controllers/talentPortfolioEngagementController.js`
+- `routes/talentRoutes.js`
+- `models/TalentEnquiry.js`
+- `utils/portfolioEngagement.js`
+- `services/publicTalentAccess.js`
+
+## Talent Custom Domains
+
+Allows Talent users with an active paid subscription to connect a custom domain to their QNDUIT public portfolio using Cloudflare for SaaS.
+
+### Features
+- Connect a custom hostname to a Talent public portfolio.
+- Automatically register hostnames with Cloudflare.
+- Provide required DNS ownership and SSL validation records.
+- Verify domain ownership and track SSL provisioning.
+- Serve public portfolio profiles, metadata, and CVs through the connected domain.
+- Disconnect domains and release hostname claims.
+- Restrict each Talent account to one connected domain and prevent duplicate hostname claims.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/custom-domain` | Retrieve the connected domain and subscription eligibility. |
+| POST | `/api/talents/custom-domain` | Register a custom domain with Cloudflare. |
+| POST | `/api/talents/custom-domain/verify` | Check domain ownership and SSL activation status. |
+| DELETE | `/api/talents/custom-domain` | Disconnect the custom domain. |
+| GET | `/api/talents/custom-domain/public-domain` | Retrieve the public portfolio through the custom domain. |
+| GET | `/api/talents/custom-domain/public-domain/metadata` | Retrieve public portfolio metadata. |
+| GET | `/api/talents/custom-domain/public-domain/cvs/:cvId` | Retrieve a public CV through the custom domain. |
+
+### Access & Validation
+- Domain management requires Talent authentication.
+- Connecting and verifying a domain requires an active paid Talent subscription.
+- Public domain requests resolve through the HTTPS request origin and require an active, claimed domain and eligible published portfolio.
+- Only one domain can be claimed per Talent account, and each hostname can only be claimed once.
+- Domain activation requires successful hostname verification and SSL activation.
+
+### Database Model
+- `TalentCustomDomain` – Stores hostname ownership, Cloudflare registration, DNS records, verification status, SSL status, and activation details.
+
+### Key Files
+- `controllers/talentCustomDomainController.js`
+- `routes/talentCustomDomainRoutes.js`
+- `models/TalentCustomDomain.js`
+- `services/cloudflareSaasService.js`
+- `services/talentPublication.js`
+- `utils/normalizeDomain.js`
+
+## Talent Portfolio Versions
+
+Allows Talent users with an active paid subscription to create multiple targeted portfolio versions for different job roles using existing profile and Resume data.
+
+### Features
+- Create, update, publish, unpublish, and delete portfolio versions.
+- Set a unique title, URL slug, target role, and introduction.
+- Select projects, skills, experience, and education independently for each version.
+- Publish versions through dedicated public URLs.
+- Generate, revoke, and validate secure, time-limited unlisted sharing links.
+- Select which projects appear on the main public portfolio.
+- Include approved testimonials and published credentials in public versions.
+
+### API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/talents/portfolio-versions` | List portfolio versions. |
+| GET | `/api/talents/portfolio-versions/projects` | Get available content for selection. |
+| POST | `/api/talents/portfolio-versions` | Create a version. |
+| PATCH | `/api/talents/portfolio-versions/:id` | Update a version. |
+| POST | `/api/talents/portfolio-versions/:id/publish` | Publish a version. |
+| POST | `/api/talents/portfolio-versions/:id/unpublish` | Unpublish a version. |
+| DELETE | `/api/talents/portfolio-versions/:id` | Delete a version. |
+| GET | `/api/talents/public/:username/portfolio-versions/:slug` | Retrieve a published version. |
+| POST | `/api/talents/portfolio-versions/:id/unlisted-link` | Generate an unlisted link. |
+| DELETE | `/api/talents/portfolio-versions/:id/unlisted-link` | Revoke an unlisted link. |
+| GET | `/api/talents/unlisted/:token` | Access an unlisted version. |
+| GET | `/api/talents/portfolio-display` | Get main portfolio project selections. |
+| PUT | `/api/talents/portfolio-display` | Update main portfolio project selections. |
+
+### Access and Validation
+- Management and sharing require Talent authentication and an active paid subscription.
+- The main public portfolio must be published before publishing targeted versions or generating unlisted links.
+- Publishing requires a target role, an introduction of at least 20 characters, and at least one selected project.
+- Selections are validated against existing profile and Resume records.
+- Unlisted links use hashed tokens, expiry, and revision checks.
+
+### Database Models
+- `TalentPortfolioVersion`
+- `TalentPortfolioDisplay`
+- `Talent`
+- `Resume`
+- `TalentTestimonial`
+- `TalentCredential`
+
+### Key Files
+- `controllers/talentPortfolioVersionController.js`
+- `routes/talentRoutes.js`
+- `models/TalentPortfolioVersion.js`
+- `models/TalentPortfolioDisplay.js`
+- `utils/talentPortfolioVersions.js`
+- `services/publicTalentAccess.js`
+- `services/portfolioShareRevision.js`
+
 #### Public portfolio metadata for the Cloudflare Worker
 
 Send an unauthenticated `GET /api/talents/public/:username/metadata` to the
