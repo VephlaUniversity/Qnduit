@@ -339,6 +339,132 @@ The backend waits for the related invoice evidence, verifies the invoice and che
 
 This protects the existing subscription from being upgraded prematurely when an invoice is still pending or payment has failed.
 
+# QNDUIT AI CV Rewrite
+
+## Architecture and stack
+
+QNDUIT also integrates the OpenAI Responses API for AI-powered CV rewriting. The backend extracts content from a Talent's saved Master CV, combines it with the supplied job description, and requests a structured, job-tailored CV. Generated versions are stored separately from the original resume and can be reviewed, edited and exported. AI processing is handled server-side; the OpenAI API key is never exposed to the frontend.
+
+## Technology stack
+
+| AI integration | OpenAI Responses API, structured outputs |
+
+## Configuration
+
+| Variables | Purpose / requirement |
+|---|---|
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | Backend-only OpenAI API authentication and model selection for CV Rewrite. Required for AI generation; never expose or commit the API key. |
+
+CV Rewrite sends extracted Master CV text and the relevant job description to the OpenAI Responses API for tailoring. The integration uses structured output and sets `store: false` on the API request. The API key and model configuration must remain in the backend environment. Do not add the key to frontend environment variables, browser requests, source files or Git. Missing or invalid OpenAI configuration prevents AI generation but does not disable existing resume upload, editing or management functionality.
+
+### AI CV Rewrite frontend
+
+QNDUIT provides an AI-powered CV Rewrite feature inside the Talent Resumes page. It creates a tailored CV for a specific job using the Talent's existing saved Master CV and the supplied job description.
+
+**Access and eligibility**
+
+- CV Rewrite is restricted to authenticated Talent accounts with the existing eligible Public Listing subscription entitlement.
+- The backend checks `status.eligibility.talentPublicProfile` through the existing subscription status service. The feature does not implement a separate payment or subscription verification system.
+- Requests that do not satisfy the existing entitlement check are rejected.
+- Generation also uses server-side rate limiting and concurrency protection.
+
+**CV source and generation**
+
+- The feature uses the currently active saved Master CV selected through the existing CV-selection service.
+- Existing resume selection rules are preserved; ambiguous or unsupported CV states do not result in an arbitrary file being selected.
+- The current extraction workflow supports PDF and DOCX documents. Legacy DOC files are not supported by the isolated text extraction parser.
+- The backend validates the stored CV asset, downloads the document under configured size and timeout limits, and extracts its content through the existing isolated parser.
+- The extracted CV content and supplied job title, company and job description are sent to the OpenAI Responses API.
+- AI responses use structured output and source-segment evidence references to help identify which extracted CV content supports generated claims.
+- Generated content should still be reviewed by the Talent. Evidence references are traceability information, not a guarantee that every AI-generated statement is factually correct.
+
+**Master CV protection and generated versions**
+
+- Generating a tailored CV does not overwrite, replace or modify the original Master CV.
+- Generated CVs are saved as separate `CvRewrite` records.
+- Each record retains the relevant source CV metadata and job information alongside its generated CV content, evidence references, warnings and revision information.
+- Talents can retrieve their generated CV history and open individual saved versions.
+- Access to a rewrite is restricted to its owning Talent account.
+
+**Editing and exports**
+
+- Talents can edit saved generated CV content without changing the original Master CV.
+- Editing uses revision checking to prevent a stale copy from silently overwriting a newer version.
+- Evidence references are retained only for unchanged content. Modified claims are identified as unverified and should be reviewed before use.
+- Generated versions can be exported as PDF or editable DOCX files.
+- Export operations use the saved generated CV content and do not require another AI generation request.
+
+**Operational and privacy considerations**
+
+- OpenAI credentials remain server-side.
+- The OpenAI Responses API request uses `store: false`.
+- Extracted CV content and job descriptions are sent to OpenAI for processing. Do not log full CV text, job descriptions, API credentials or other unnecessary personal information.
+- AI generation depends on a working OpenAI API connection and valid backend configuration.
+- The existing isolated CV parser remains separate from the AI integration. Do not introduce network access or AI calls into the parser worker.
+- Successful frontend or backend builds do not prove that the OpenAI API, CV extraction, generation, database persistence or export operations are working. Verify these workflows independently.
+
+## API reference
+
+
+| Method and path | Access | Purpose |
+|---|---|---|
+| `POST /cv-rewrite/generate` | Eligible T | Generate a job-tailored CV using the Talent's active saved Master CV and supplied job details. |
+| `GET /cv-rewrite` | Eligible T | Retrieve the authenticated Talent's generated CV history, with pagination. |
+| `GET /cv-rewrite/:rewriteId` | Eligible T | Retrieve an individual generated CV belonging to the authenticated Talent. |
+| `PATCH /cv-rewrite/:rewriteId` | Eligible T | Save edits to an owned generated CV using revision checking. |
+| `GET /cv-rewrite/:rewriteId/export/:format` | Eligible T | Export an owned generated CV as PDF or DOCX. |
+
+
+### CV Rewrite request and response behavior
+
+All endpoints use the `/api` prefix and require an authenticated Talent session with the existing CV Rewrite entitlement. Ownership checks prevent one Talent from retrieving, editing or exporting another Talent's generated CV.
+
+Generation accepts a job object containing the job title, company and description:
+
+```json
+{
+  "job": {
+    "title": "Backend Developer",
+    "company": "Example Technology Ltd",
+    "description": "Build and maintain backend services, APIs and database integrations."
+  }
+}
+```
+
+The backend obtains the source CV from the authenticated Talent's saved resume records. The client does not submit an arbitrary CV URL or select another Talent's file.
+
+History supports pagination through its limit and cursor parameters. Individual records can be retrieved independently.
+
+Editing requires the expected saved revision and the updated structured CV content:
+
+```json
+{
+  "expectedRevision": 1,
+  "content": {
+    "...": "Updated generated CV content"
+  }
+}
+```
+
+The content object must conform to the backend CV Rewrite model. Stale revisions are rejected rather than silently replacing newer edits. The server also identifies modified content for which the original evidence references can no longer be retained.
+
+Exports support `pdf` and `docx` as the format path parameter. Unsupported formats and unavailable records are rejected.
+
+All operations remain scoped to the authenticated Talent. A valid login alone does not grant access without the existing subscription entitlement.
+
+## Data and operational readiness
+
+
+| `CvRewrite` | Stores separately generated, job-tailored CV versions, source CV metadata, job snapshots, structured content, evidence references, warnings and revision information. Records are owned by individual Talent accounts. |
+
+
+CV Rewrite requires a working OpenAI API configuration, access to the existing saved Master CV asset, a functioning PDF/DOCX extraction environment and the required MongoDB model/index readiness. Verify source CV selection, extraction limits, OpenAI connectivity, structured output validation, ownership enforcement, revision handling and PDF/DOCX export before rollout. The feature does not replace the existing Resume model or its upload and editing workflows.
+
+## Verify the installation
+
+
+| CV Rewrite | Verify that an eligible Talent can generate a tailored CV from an active saved Master CV, retrieve generation history, open a saved version, edit it with revision checking, and export it as PDF and DOCX. Confirm that an ineligible Talent is denied access and that the original Master CV remains unchanged. |
+
 #### Public portfolio metadata for the Cloudflare Worker
 
 Send an unauthenticated `GET /api/talents/public/:username/metadata` to the
