@@ -73,7 +73,7 @@ The browser calls the Express API, which checks identity and role, reads or writ
 | Backend                     | Node.js, Express 5                                                       |
 | Database                    | MongoDB, Mongoose                                                        |
 | Authentication and security | JWT, bcrypt, Helmet, CORS, express-rate-limit, express-validator         |
-| Payments                    | Flutterwave                                                              |
+| Payments                    | Flutterwave, Bachs, @bachs/sdk, Axios                                                              |
 | Email                       | SendGrid                                                                 |
 | Media and attachments       | Cloudinary, Multer, private server-side staging                          |
 | Deployment                  | cPanel for the frontend; Railway for the backend                         |
@@ -81,11 +81,20 @@ The browser calls the Express API, which checks identity and role, reads or writ
 
 ```mermaid
 flowchart LR
-    Browser["React frontend"] --> API["Express API"]
+    Frontend["React Frontend"] --> API["Express API"]
     API --> DB[("MongoDB")]
-    API --> Payments["Flutterwave"]
-    API --> Email["SendGrid"]
-    API --> Media["Cloudinary"]
+
+    API --> FW["Flutterwave"]
+    API --> B["Bachs"]
+
+    FW --> FWH["Flutterwave Webhook"]
+    B --> BH["Bachs Webhook"]
+
+    FWH --> API
+    BH --> API
+
+    API --> Lifecycle["Shared Subscription Lifecycle"]
+    Lifecycle --> DB
 ```
 
 ## Repository layout
@@ -133,15 +142,26 @@ flowchart LR
 | `MESSAGE_UNREAD_SINCE`                                                                                                                                          | Empty disables unread counts; otherwise use an exact ISO UTC timestamp such as `2026-10-27T00:00:00.000Z`. It sets the rollout cutoff.         |
 | `NOTIFICATION_CAPTURE_ENABLED`, `NOTIFICATION_DELIVERY_ENABLED`                                                                                                 | Separate opt-in capture and delivery switches; enabled only with exact `true`.                                                                 |
 | `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`                                                                                                                   | Admin creation script only.                                                                                                                    |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`                                                                                                                    | Legacy Stripe code; do not assume the unmounted handlers are active payment integrations.                                                      |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `BACHS_API_KEY`, `BACHS_WEBHOOK_SECRET`, `SUBSCRIPTION_PAYMENT_PROVIDER=flutterwave`, `BACHS_EMPLOYER_BRONZE_PRODUCT_ID`, `BACHS_EMPLOYER_PLATINUM_PRODUCT_ID`, `BACHS_EMPLOYER_SILVER_PRODUCT_ID`, `BACHS_TALENT_PUBLIC_PRODUCT_ID`                                                                                                                       | Legacy Stripe code; do not assume the unmounted handlers are active payment integrations. The backend automatically selects the Bachs API environment based on the API key prefix. Bachs product IDs must also be correctly configured for the relevant subscription plans. These IDs are passed into checkout creation through the existing provider-specific subscription configuration. They are different from Flutterwave payment plan IDs.                                                     |
+
 
 Changing environment variables requires restarting/redeploying the backend process. Provider credentials being present does not prove that a provider operation works.
+
 
 ## Authentication and access
 
 Talent and Employer register, verify their email and sign in through the respective signup endpoints and shared login; Admins use their own login. Password reset uses an emailed link. Protected API requests use `Authorization: Bearer <token>`; middleware verifies the account and role, and controllers apply ownership/status restrictions. Token expiration is 30 days for Talent/Employer and seven days for Admin. Suspended accounts have restricted access, including their own Support flow; deleted or invalid accounts cannot continue authenticated use. See `authMiddleware.js`, `accountAccess.js`, and route/controller checks for the exact policy.
 
 Paid and verified/publication rules govern Talent public visibility. Employer messaging requires an eligible active Silver or Platinum subscription; Bronze and Free do not gain access. The free/ineligible Employer job limit counts stored jobs, including certain deleted records; eligible paid plans have different limits. Check the current policy and server response instead of trusting frontend visibility alone.
+
+
+## Payment Provider Architecture
+
+QNDUIT supports two payment providers: Flutterwave and Bachs.
+
+Both providers support the subscription payment flow, but each has its own checkout creation and payment confirmation integration. Verified payments are processed through the same shared subscription lifecycle, which manages payment records, subscription activation and reconciliation.
+
+Bachs additionally supports recurring subscription synchronization, invoice processing and provider-side subscription plan updates.
 
 ## Workflows and limitations
 
@@ -222,6 +242,102 @@ returns 400 for non-boolean values. Omitting the field preserves the saved
 choice. Existing portfolios with no setting keep their current behavior and
 return `true`. The same Public Listing write requirement applies. A saved
 opt-out continues after eligibility ends and leaves publication unchanged.
+
+## Public bachs webhook endpoint:
+
+POST /api/payments/bachs/webhook
+
+## Supported Bachs Webhook Events
+
+Event
+
+Purpose
+
+collection.succeeded
+
+Processes successful hosted checkout collections.
+
+customer.subscription.created
+
+Synchronizes newly created Bachs subscriptions.
+
+customer.subscription.updated
+
+Synchronizes subscription status and provider-side changes.
+
+customer.subscription.deleted
+
+Processes confirmed subscription cancellation events.
+
+invoice.created
+
+Records and reconciles relevant invoices, including Employer upgrade invoices.
+
+invoice.paid
+
+Processes paid invoice events.
+
+invoice.payment_failed
+
+Synchronizes invoice payment failures.
+
+Unrecognized event types are ignored by the current webhook handler.
+
+## Payment Verification
+
+For a successful Bachs collection, the backend checks the provider event and its payment evidence before activating a QNDUIT subscription.
+
+The checks include:
+
+Successful provider collection status.
+
+A valid QNDUIT payment reference.
+
+A valid Bachs checkout ID matching the saved checkout.
+
+A valid provider charge ID.
+
+Valid product-cart information.
+
+A positive payment amount and valid currency.
+
+Matching provider, checkout and product evidence in the shared subscription lifecycle.
+
+The expected payment amount and currency.
+
+Unmatched or ambiguous payment references are not assigned to an account automatically. Such charges are retained for reconciliation.
+
+Webhook Idempotency and Retries
+
+Bachs webhook event IDs are persisted using the SubscriptionProviderEvent model.
+
+Events move through processing states, including:
+
+received
+
+processing
+
+processed
+
+ignored
+
+failed
+
+The handler claims events before processing them. Duplicate events that have already been handled are acknowledged without applying the same operation again.
+
+Failed or stale processing attempts can be retried. Events that are still being processed receive a retryable response instead of being treated as completed.
+
+## Employer Subscription Upgrades with Bachs
+
+QNDUIT includes a separate Employer subscription upgrade flow using the payment-upgrade-v1 execution policy.
+
+For Bachs-managed subscriptions, the backend submits the provider-side subscription plan update using the configured target product ID and immediate proration invoicing.
+
+The new QNDUIT plan is not activated merely because Bachs accepted the subscription update.
+
+The backend waits for the related invoice evidence, verifies the invoice and checks the current provider subscription against the expected upgrade operation. The upgrade is applied only after the required payment evidence has been confirmed.
+
+This protects the existing subscription from being upgraded prematurely when an invoice is still pending or payment has failed.
 
 #### Public portfolio metadata for the Cloudflare Worker
 
