@@ -2,7 +2,7 @@ import flutterwave from "../utils/flutterwave.js";
 
 const request = { timeout: 12_000, maxRedirects: 0 };
 
-export function isHostedDiscountCheckoutUrl(value) {
+export function isFlutterwaveHostedCheckoutUrl(value) {
   if (typeof value !== "string" || value.length > 2048 || /[\s\\]/.test(value)) return false;
   try {
     const url = new URL(value);
@@ -18,7 +18,7 @@ export async function readDiscountRecurringPlan(planId) {
   return response.data?.status === "success" ? response.data.data : null;
 }
 
-export async function requestDiscountHostedCheckout(payload) {
+export async function requestFlutterwaveHostedCheckout(payload) {
   try {
     const response = await flutterwave.post("/payments", payload, request);
     if (response.data?.status !== "success") return { state: "unconfirmed" };

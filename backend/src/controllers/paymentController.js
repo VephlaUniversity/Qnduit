@@ -5,6 +5,9 @@ import { getEmployerPlan } from "../services/employerPlan.js";
 import process from "node:process";
 import { initiateSubscriptionCheckout, activateVerifiedSubscription, recordFailedSubscriptionPayment, currentPendingDowngrade, selectUnpaidSubscription } from "../services/subscriptionLifecycle.js";
 import { loadSubscriptionEvidence } from "../services/subscriptionStatus.js";
+import { introMerchantFor } from "../services/introProviders.js";
+import { settleVerifiedIntroRenewal } from "../services/introRenewal.js";
+import { activateVerifiedIntro, getIntroBilling, signupIntroReturn } from "../services/introOffer.js";
 import { resolveTalentPublication } from "../services/talentPublication.js";
 import flutterwave from "../utils/flutterwave.js";
 import crypto from "crypto";
@@ -96,25 +99,6 @@ export const createCheckoutSession = async (
       return res.status(403).json({
         success: false,
         message: "Please verify your email first",
-      });
-    }
-
-    const existingSubscription =
-      await TalentSubscription.findOne({
-        talent: talent._id,
-        status: {
-          $in: [
-            "active",
-            "past_due",
-          ],
-        },
-      });
-
-    if (existingSubscription) {
-      return res.status(400).json({
-        success: false,
-        message:
-          "You already have an active subscription",
       });
     }
 
@@ -280,6 +264,11 @@ export const talentFlutterwaveCallback = async (
       transaction_id,
     } = req.query;
 
+    const signupRedirect = await signupIntroReturn({
+      role: "talent", txRef: tx_ref, transactionId: transaction_id, checkoutId: req.query.checkout_id, cancelled: req.query.cancelled, merchant: req.app.locals.introOfferMerchant,
+    });
+    if (signupRedirect) return res.redirect(signupRedirect);
+
     if (!tx_ref || !transaction_id) {
       return res.redirect(
         `${process.env.FRONTEND_URL}/payment/cancelled`
@@ -304,6 +293,24 @@ export const talentFlutterwaveCallback = async (
     const transaction =
       response.data?.data;
 
+    if (payment.metadata?.introRenewalRef) {
+      const matchedId = transaction?.id != null && String(transaction.id) === String(transaction_id);
+      if (matchedId) await settleVerifiedIntroRenewal({
+        role: "talent", paymentId: payment._id, offerRef: payment.metadata.introRenewalRef, transaction,
+        gateway: introMerchantFor(req.app.locals.introOfferMerchant, "flutterwave")?.renewals,
+      });
+      return res.redirect(`${process.env.FRONTEND_URL}/talent-dashboard/my-plan`);
+    }
+
+    if (payment.type === "subscription_intro") {
+      const matchedId = transaction?.id != null && String(transaction.id) === String(transaction_id);
+      const result = matchedId ? await activateVerifiedIntro({
+        role: "talent", paymentId: payment._id, txRef: payment.txRef, transaction,
+        merchant: req.app.locals.introOfferMerchant,
+      }) : { activated: false };
+      return res.redirect(`${process.env.FRONTEND_URL}/payment/${result.activated ? "success" : "cancelled"}`);
+    }
+
     if (
       !transaction ||
       transaction.status !== "successful" ||
@@ -325,11 +332,7 @@ export const talentFlutterwaveCallback = async (
       `${process.env.FRONTEND_URL}/payment/success${activation.activated ? "" : "?activation=blocked"}`
     );
   } catch (error) {
-    console.error(
-      "Flutterwave talent callback error:",
-      error.response?.data ||
-        error.message
-    );
+    console.error("Flutterwave talent callback error:", error.code ?? "verification_error");
 
     respondLifecycleError(error, res, next);
   }
@@ -353,15 +356,21 @@ export const getMySubscription = async (req, res, next) => {
 
     const publication = await resolveTalentPublication(req.user._id);
     // Match the existing downgrade reader's projected activation evidence.
-    const pendingDowngrade = publication.subscriptionStatus.paidEligible
-      ? await currentPendingDowngrade({ role: "talent", accountId: req.user._id,
-        subscription: (await loadSubscriptionEvidence({ role: "talent", accountId: req.user._id })).subscription })
+    const evidence = publication.subscriptionStatus.paidEligible
+      ? await loadSubscriptionEvidence({ role: "talent", accountId: req.user._id })
       : null;
+    const [pendingDowngrade, introBilling] = evidence
+      ? await Promise.all([
+        currentPendingDowngrade({ role: "talent", accountId: req.user._id, subscription: evidence.subscription }),
+        getIntroBilling("talent", req.user._id, evidence),
+      ])
+      : [null, null];
     res.json({
       success: true,
       accountId: String(req.user._id),
       subscription,
       ...publication,
+      subscriptionStatus: { ...publication.subscriptionStatus, introBilling },
       pendingDowngrade,
     });
   } catch (error) {
@@ -423,22 +432,7 @@ export const createEmployerCheckoutSession = async (
       });
     }
 
-    // Prevent duplicate active subscriptions
-    const existingSubscription =
-      await EmployerSubscription.findOne({
-        employer: employer._id,
-        status: "active",
-      });
-
-    if (existingSubscription) {
-      return res.status(400).json({
-        success: false,
-        message: "You already have an active subscription",
-      });
-    }
-    
-    // UNIQUE TRANSACTION REFERENCE
-
+    // Unique Flutterwave transaction reference
     const txRef = `QND-EMP-${employer._id}-${Date.now()}-${crypto
       .randomBytes(4)
       .toString("hex")}`;
@@ -590,6 +584,11 @@ export const employerFlutterwaveCallback = async (
       transaction_id,
     } = req.query;
 
+    const signupRedirect = await signupIntroReturn({
+      role: "employer", txRef: tx_ref, transactionId: transaction_id, checkoutId: req.query.checkout_id, cancelled: req.query.cancelled, merchant: req.app.locals.introOfferMerchant,
+    });
+    if (signupRedirect) return res.redirect(signupRedirect);
+
     if (!tx_ref || !transaction_id) {
       return res.redirect(
         `${process.env.FRONTEND_URL}/employer/payment/cancelled`
@@ -613,6 +612,24 @@ export const employerFlutterwaveCallback = async (
     );
 
     const transaction = response.data?.data;
+
+    if (payment.metadata?.introRenewalRef) {
+      const matchedId = transaction?.id != null && String(transaction.id) === String(transaction_id);
+      if (matchedId) await settleVerifiedIntroRenewal({
+        role: "employer", paymentId: payment._id, offerRef: payment.metadata.introRenewalRef, transaction,
+        gateway: introMerchantFor(req.app.locals.introOfferMerchant, "flutterwave")?.renewals,
+      });
+      return res.redirect(`${process.env.FRONTEND_URL}/dashboard/packages`);
+    }
+
+    if (payment.type === "subscription_intro") {
+      const matchedId = transaction?.id != null && String(transaction.id) === String(transaction_id);
+      const result = matchedId ? await activateVerifiedIntro({
+        role: "employer", paymentId: payment._id, txRef: payment.txRef, transaction,
+        merchant: req.app.locals.introOfferMerchant,
+      }) : { activated: false };
+      return res.redirect(`${process.env.FRONTEND_URL}/employer/payment/${result.activated ? "success" : "cancelled"}`);
+    }
 
     if (
       !transaction ||

@@ -1,8 +1,10 @@
+import { IntroAction, IntroCheckout, useIntroOffer } from "./subscriptions/IntroOffer";
 import { PlanCard } from "./PlanCards";
 import { usePlanAction } from "./hooks/usePlanAction";
 
 export const EmployerPlans = ({
   selectedPlan,
+  compactSignup = false,
   onSelectPlan,
   onPlanAction,
   alwaysActive = false,
@@ -11,7 +13,9 @@ export const EmployerPlans = ({
   upgradePlans = [],
   currentPlan,
   disabled = false,
+  intro,
 }) => {
+  const offer = useIntroOffer("employer", intro);
   const { pending, submit } = usePlanAction(onPlanAction);
   const planOrder = ["free", "bronze", "silver", "platinum"];
   const unavailable = plan => plan === currentPlan || planOrder.indexOf(plan) > planOrder.indexOf(currentPlan) && !upgradePlans.includes(plan);
@@ -74,13 +78,19 @@ export const EmployerPlans = ({
     </svg>
   );
 
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 max-w-6xl mx-auto">
+  return (<>
+    <div className={`mx-auto grid max-w-6xl grid-cols-1 gap-8 md:grid-cols-2 lg:grid-cols-3 ${compactSignup ? "items-stretch" : ""}`}>
       <PlanCard
+        stretch={compactSignup}
+        dashboardLayout={requestMode}
+        compact={compactSignup}
+        signupSpacing={compactSignup}
+        paddingClassName={compactSignup ? "px-5 py-10" : undefined}
+        offerAction={<IntroAction offer={offer} plan="bronze" />}
         planType="bronze"
         title="Bronze"
         description="For straightforward hires"
-        price={6.99}
+        price={offer.options.bronze ? offer.options.bronze.renewalMinor / 100 : 6.99}
         icon={bronzeIcon}
         features={[
           "Post unlimited jobs",
@@ -99,10 +109,16 @@ export const EmployerPlans = ({
       />
 
       <PlanCard
+        stretch={compactSignup}
+        dashboardLayout={requestMode}
+        compact={compactSignup}
+        signupSpacing={compactSignup}
+        paddingClassName={compactSignup ? "px-5 py-10" : undefined}
+        offerAction={<IntroAction offer={offer} plan="silver" />}
         planType="silver"
         title="Silver"
         description="For straightforward hires"
-        price={8.99}
+        price={offer.options.silver ? offer.options.silver.renewalMinor / 100 : 8.99}
         icon={silverIcon}
         features={[
           "Directly contact talent profiles",
@@ -121,10 +137,16 @@ export const EmployerPlans = ({
       />
 
       <PlanCard
+        stretch={compactSignup}
+        dashboardLayout={requestMode}
+        compact={compactSignup}
+        signupSpacing={compactSignup}
+        paddingClassName={compactSignup ? "px-5 py-10" : undefined}
+        offerAction={<IntroAction offer={offer} plan="platinum" />}
         planType="platinum"
         title="Platinum"
         description="All-in hiring advantage"
-        price={12.99}
+        price={offer.options.platinum ? offer.options.platinum.renewalMinor / 100 : 12.99}
         icon={platinumIcon}
         features={[
           "Post unlimited jobs",
@@ -142,5 +164,6 @@ export const EmployerPlans = ({
         showPayLater={showPayLater}
       />
     </div>
-  );
+    <IntroCheckout offer={offer} />
+  </>);
 };

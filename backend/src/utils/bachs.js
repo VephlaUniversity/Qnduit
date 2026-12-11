@@ -88,6 +88,20 @@ export const createBachsCheckoutSession = async (
   return checkout;
 };
 
+export async function createBachsCustomer(payload, idempotencyKey) {
+  const response = await getBachsClient().post("/customers", payload, {
+    headers: { "Idempotency-Key": idempotencyKey },
+  });
+  return response.data;
+}
+
+export async function createBachsSavedCardCharge(payload, idempotencyKey) {
+  const response = await getBachsClient().post("/charges", payload, {
+    headers: { "Idempotency-Key": idempotencyKey },
+  });
+  return response.data;
+}
+
 // Retrieve a checkout session.
 export const getBachsCheckoutSession = async checkoutId => {
   const id = validateId(checkoutId, "Bachs checkout ID");
@@ -147,6 +161,17 @@ export const getBachsSubscription = async subscriptionId => {
   return response.data;
 };
 
+// A trial checkout response can omit the embedded subscription. Bachs
+// links native subscriptions to the checkout through provider metadata.
+export async function findBachsSubscriptionsForCheckout(customerId, checkoutId) {
+  const { data } = await getBachsClient().get("/subscriptions", {
+    params: { customer_id: customerId },
+  });
+  return (Array.isArray(data?.items) ? data.items : []).filter(
+    subscription => subscription?.metadata?.checkout_id === checkoutId
+  );
+}
+
 export const updateBachsSubscriptionPlan = async (
   subscriptionId,
   productId,
@@ -200,3 +225,14 @@ export const updateBachsSubscriptionPlan = async (
   return subscription;
 };
 
+
+export async function cancelBachsTrialSubscription(subscriptionId) {
+  const id = validateId(subscriptionId, "Bachs subscription ID");
+  const current = await getBachsSubscription(subscriptionId);
+  if (current?.cancel_at_period_end === true || current?.status === "canceled") return current;
+  const { data } = await getBachsClient().delete(`/subscriptions/${id}`, {
+    data: { cancel_at_period_end: true, reason: "Customer requested" },
+    headers: { "Idempotency-Key": `qnduit-trial-cancel-${id}` },
+  });
+  return data;
+}

@@ -1,3 +1,4 @@
+import { clearSignupPlan, savedSignupOwner, saveSignupPlan, useSignupIntro } from "../hooks/useSignupIntro";
 import { useEmployerPlanAction } from "../hooks/useEmployerPlanAction";
 import React, { useState } from "react";
 import "./authEnter.css";
@@ -27,7 +28,8 @@ import { browserSessions } from "../utils/requestSafety";
 
 export const EmployerSignup = () => {
   const { busy, run } = useBusyAction();
-  const [currentStep, setCurrentStep] = useState(1);
+  const [resumedOwner] = useState(() => savedSignupOwner("employer"));
+  const [currentStep, setCurrentStep] = useState(resumedOwner ? 5 : 1);
   const [formData, setFormData] = useState({
     email: "",
     firstName: "",
@@ -48,8 +50,9 @@ export const EmployerSignup = () => {
   const [errors, setErrors] = useState({});
   const navigate = useNavigate();
   const { verifySignup } = useAuth();
-  const [signupOwner, setSignupOwner] = useState(null);
-  const handlePlanSelection = useEmployerPlanAction(signupOwner, {
+  const [signupOwner, setSignupOwner] = useState(resumedOwner);
+  const intro = useSignupIntro("employer", signupOwner, currentStep === 5);
+  const selectExistingPlan = useEmployerPlanAction(signupOwner, {
     directCheckout: true,
   });
   const signupSession = () =>
@@ -59,6 +62,16 @@ export const EmployerSignup = () => {
         owner.actor === signupOwner.actor &&
         owner.token === signupOwner.token,
     );
+
+  const handlePlanSelection = (plan, action) => {
+    if (!signupSession()) return toast.error("Please sign in again before continuing.");
+    if (plan === "free") {
+      clearSignupPlan("employer");
+      navigate("/dashboard");
+      return;
+    }
+    return selectExistingPlan(plan, action);
+  };
 
   const handleInputChange = (field, value) => {
     setFormData({ ...formData, [field]: value });
@@ -122,6 +135,7 @@ export const EmployerSignup = () => {
         if (currentStep === 3) {
           setCurrentStep(4);
         } else if (currentStep === 4) {
+          saveSignupPlan("employer", signupSession());
           setCurrentStep(5);
         }
       }
@@ -200,7 +214,7 @@ export const EmployerSignup = () => {
     <div className="min-h-screen  bg-gradient-to-b from-[rgba(6,67,167,0.20)] via-[rgba(59,130,246,0.20)] to-[#0E0E10] relative">
       <AuthHeader />
 
-      {currentStep > 1 && (
+      {currentStep > 1 && !(resumedOwner && currentStep === 5) && (
         <button
           onClick={prevStep}
           className="auth-enter-back absolute top-30 left-6 text-white hover:text-blue-400 flex items-center gap-2 transition-colors"
@@ -210,7 +224,7 @@ export const EmployerSignup = () => {
         </button>
       )}
 
-      <div className="container mx-auto min-h-[calc(100vh-80px)] py-8 px-4">
+      <div className="container mx-auto min-h-[calc(100vh-80px)] px-4 py-8">
         {currentStep === 1 && (
           <div className="auth-enter w-full max-w-md mx-auto">
             <div className="flex justify-center mb-6">
@@ -885,8 +899,8 @@ export const EmployerSignup = () => {
         )}
 
         {currentStep === 5 && (
-          <div className="auth-enter w-full max-w-5xl mx-auto">
-            <div className="flex justify-center mb-6">
+          <div className="auth-enter mx-auto w-full max-w-5xl">
+            <div className="mb-3 flex justify-center">
               <div className="w-16 h-16 rounded-full bg-white flex items-center justify-center">
                 <DollarSign className="w-8 h-8 text-blue-600" />
               </div>
@@ -896,11 +910,14 @@ export const EmployerSignup = () => {
               <br />
               thousands of talents
             </h1>
-            <p className="text-gray-400 text-center mb-10">
+            <p className="mb-5 text-center text-gray-400">
               Start building your team today. Safe payments, cancel anytime.
             </p>
 
+            {intro.notice && <p role="status" className="mb-5 text-center text-gray-300">{intro.notice}</p>}
             <EmployerPlans
+              compactSignup
+              intro={signupOwner && { signup: true, expectedActor: signupOwner.actor, blocked: intro.blocked }}
               selectedPlan={formData.selectedPlan}
               onSelectPlan={(plan) => handleInputChange("selectedPlan", plan)}
               onPlanAction={handlePlanSelection}

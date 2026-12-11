@@ -1,3 +1,5 @@
+import { introVersion, bachsEmployerSandboxVersion } from "./introConsent.js";
+import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import Talent from "../models/Talent.js";
 import Employer from "../models/Employer.js";
@@ -35,9 +37,9 @@ export async function loadSubscriptionEvidence({ accountId, role, session = null
   if (!adapter || !/^[a-f\d]{24}$/i.test(String(accountId))) throw new TypeError("A supported role and account ID are required.");
   // Keep session operations sequential for callers using a transaction.
   const account = await adapter.account.findById(accountId).select(invoice
-    ? "_id accountStatus selectedPlan paymentStatus email firstName lastName fullName companyName displayName"
-    : "_id accountStatus selectedPlan paymentStatus").session(session).lean();
-  const subscriptionFields = "plan status provider currentPeriodStart currentPeriodEnd cancelAtPeriodEnd canceledAt endedAt lastTxRef lastTransactionId grantAttemptId accessPlan accessPlanHistory accessPlanGeneration";
+    ? "_id accountStatus isVerified selectedPlan paymentStatus email firstName lastName fullName companyName displayName"
+    : "_id accountStatus isVerified selectedPlan paymentStatus").session(session).lean();
+  const subscriptionFields = "plan status provider currentPeriodStart currentPeriodEnd introExpiresAt graceEndsAt +introOfferRef cancelAtPeriodEnd canceledAt endedAt lastTxRef lastTransactionId grantAttemptId accessPlan accessPlanHistory accessPlanGeneration";
   let subscription, ambiguousSubscription = false;
   if (invoice) {
     // Do not choose a plausible invoice if historical/migrated records violate
@@ -55,9 +57,9 @@ export async function loadSubscriptionEvidence({ accountId, role, session = null
       ...(subscription.lastTxRef ? { txRef: subscription.lastTxRef } : {}),
       ...(subscription.lastTransactionId ? { transactionId: subscription.lastTransactionId } : {}) };
     if (invoice) {
-      const matches = await adapter.payment.find(filter).select("_id plan provider status type amount currency txRef transactionId paidAt").limit(2).session(session).lean();
+      const matches = await adapter.payment.find(filter).select("_id plan provider status type amount currency txRef transactionId paidAt metadata.introCardSetupVerified metadata.introTermsVersion metadata.processingFeeMinor metadata.verifiedGrossMinor").limit(2).session(session).lean();
       payment = matches[0] || null; ambiguousPayment = matches.length > 1;
-    } else payment = await adapter.payment.findOne(filter).select("_id").session(session).lean();
+    } else payment = await adapter.payment.findOne(filter).select("_id type amount currency metadata.introCardSetupVerified metadata.introTermsVersion metadata.processingFeeMinor metadata.verifiedGrossMinor").session(session).lean();
   }
   const grant = !invoice && subscription?.provider === "no_charge" && !subscription.lastTxRef &&
     !subscription.lastTransactionId && typeof subscription.grantAttemptId === "string" ?
@@ -91,14 +93,34 @@ export async function loadSubscriptionEvidence({ accountId, role, session = null
   return { account, subscription, payment, ambiguousPayment, ambiguousSubscription, restrictionValid, grant };
 }
 
-// Pure evaluation shared with invoice validation; its public DTO is unchanged.
+// Pure evaluation shared with invoice validation and role-specific access consumers.
 export function subscriptionStatusFromEvidence({ account, subscription, payment, grant, restrictionValid = false }, { role, now = new Date() }) {
   const adapter = Object.hasOwn(adapters, role) ? adapters[role] : null;
   const time = dateValue(now);
   if (!adapter || time === null) throw new TypeError("A supported role and valid time are required.");
-  const expiry = isoDate(subscription?.currentPeriodEnd);
+  const isIntro = payment?.type === "subscription_intro";
+  const periodEndValue = isIntro ? subscription?.introExpiresAt : subscription?.currentPeriodEnd;
+  const expiry = isoDate(periodEndValue);
   const periodStart = dateValue(subscription?.currentPeriodStart);
-  const periodEnd = dateValue(subscription?.currentPeriodEnd);
+  const periodEnd = dateValue(periodEndValue);
+  const validPeriod = periodStart !== null && periodEnd !== null && periodEnd > periodStart && periodStart <= time;
+  const verifiedIntro = isIntro && ["flutterwave", "bachs"].includes(subscription?.provider) &&
+    Boolean(subscription.lastTxRef && subscription.lastTransactionId) &&
+    payment.currency === "USD" && (usdMinorUnits(payment.amount) === 99 ||
+      role === "employer" && subscription.provider === "bachs" && usdMinorUnits(payment.amount) === 100 &&
+      payment.metadata?.introTermsVersion === bachsEmployerSandboxVersion &&
+      Number.isInteger(payment.metadata.processingFeeMinor) && payment.metadata.processingFeeMinor >= 0 &&
+      payment.metadata.verifiedGrossMinor === 100 + payment.metadata.processingFeeMinor ||
+      role === "talent" && usdMinorUnits(payment.amount) === 0 &&
+      payment.metadata?.introTermsVersion === introVersion && payment.metadata.introCardSetupVerified === true);
+  const cancelled = ["canceled", "cancelled"].includes(subscription?.status);
+  const endsAtIntroExpiry = verifiedIntro && cancelled && subscription.cancelAtPeriodEnd === true && !subscription.endedAt;
+  const graceEnd = dateValue(subscription?.graceEndsAt);
+  const renewalGrace = subscription?.status === "past_due" && validPeriod &&
+    graceEnd !== null && graceEnd > periodEnd && time < graceEnd &&
+    Boolean(payment) && subscription.provider !== "no_charge" &&
+    !subscription.cancelAtPeriodEnd && !subscription.canceledAt && !subscription.endedAt &&
+    (!isIntro || verifiedIntro && !(role === "employer" && payment.metadata?.introTermsVersion === introVersion));
   const plan = subscription?.plan || "free";
   let status;
   let reason;
@@ -106,27 +128,32 @@ export function subscriptionStatusFromEvidence({ account, subscription, payment,
   else if (account.accountStatus !== "active") { status = "inactive"; reason = "account_inactive"; }
   else if (!subscription) { status = "unpaid"; reason = "subscription_missing"; }
   else if (!adapter.plans.includes(plan)) { status = "inactive"; reason = "unsupported_plan"; }
-  else if (["canceled", "cancelled"].includes(subscription.status)) { status = "cancelled"; reason = "subscription_cancelled"; }
-  else if (subscription.status === "expired" || (periodEnd !== null && periodEnd <= time)) { status = "expired"; reason = "subscription_expired"; }
-  else if (subscription.status === "past_due") { status = "past_due"; reason = "payment_overdue"; }
+  else if (cancelled && !endsAtIntroExpiry) { status = "cancelled"; reason = "subscription_cancelled"; }
+  else if (subscription.status === "expired" || (!renewalGrace && periodEnd !== null && periodEnd <= time)) { status = "expired"; reason = "subscription_expired"; }
+  else if (subscription.status === "past_due" && !renewalGrace) { status = "past_due"; reason = "payment_overdue"; }
   else if (subscription.status === "pending") { status = "unpaid"; reason = "subscription_pending"; }
-  else if (subscription.status !== "active") { status = "inactive"; reason = "subscription_inactive"; }
-  else if (periodStart === null || periodEnd === null || periodEnd <= periodStart || periodStart > time) {
+  else if (subscription.status !== "active" && !endsAtIntroExpiry && !renewalGrace) { status = "inactive"; reason = "subscription_inactive"; }
+  else if (!validPeriod) {
     status = "inactive"; reason = "invalid_subscription_period";
   } else if (subscription.endedAt || subscription.canceledAt && !subscription.cancelAtPeriodEnd) {
     status = "inconsistent"; reason = "conflicting_cancellation_metadata";
   } else if (role === "employer" && hasRestriction(subscription) && !restrictionValid) { status = "inconsistent"; reason = "invalid_access_restriction"; }
+  else if (isIntro && !verifiedIntro) { status = "unpaid"; reason = "intro_payment_not_verified"; }
+  else if (renewalGrace) { status = "active"; reason = "renewal_grace"; }
   else if (subscription.provider === "no_charge" && grant) { status = "active"; reason = "confirmed_no_charge_subscription"; }
   else if (!payment || subscription.provider === "no_charge") { status = "unpaid"; reason = "successful_payment_not_linked"; }
-  else { status = "active"; reason = "confirmed_subscription"; }
+  else { status = "active"; reason = isIntro ? "confirmed_intro" : "confirmed_subscription"; }
   const paidEligible = status === "active";
+  const accessState = !paidEligible ? "free" : isIntro && time < periodEnd ? "intro" : "subscribed";
   const effectivePlan = paidEligible ? role === "employer" && hasRestriction(subscription) ? subscription.accessPlan : plan : "free";
   return {
-    role, status, plan, effectivePlan, expiry,
+    role, status, accessState, plan, effectivePlan, expiry,
+    introRenewalManaged: Boolean(subscription?.introOfferRef),
+    graceEndsAt: reason === "renewal_grace" ? isoDate(subscription.graceEndsAt) : null,
     periodStart: isoDate(subscription?.currentPeriodStart), paidEligible, reason,
     cancellation: {
       scheduled: Boolean(subscription?.cancelAtPeriodEnd),
-      cancelled: ["canceled", "cancelled"].includes(subscription?.status),
+      cancelled,
       cancelledAt: isoDate(subscription?.canceledAt), endedAt: isoDate(subscription?.endedAt),
     },
     // Account flags are diagnostic only: they cannot activate or revoke payment evidence.

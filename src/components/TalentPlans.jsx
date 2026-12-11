@@ -1,15 +1,20 @@
+import { IntroAction, IntroCheckout, useIntroOffer } from "./subscriptions/IntroOffer";
 import { PlanCard } from "./PlanCards";
 import { usePlanAction } from "./hooks/usePlanAction";
 
 export const TalentPlans = ({
   selectedPlan,
+  intro,
+  compactSignup = false,
   onSelectPlan,
   onPlanAction,
   alwaysActive = false,
   showPayLater = true,
   freeCtaText = "Create My Free Account →",
+  publicPriceContent,
   publicCtaText = "List My Profile Here →",
 }) => {
+  const offer = useIntroOffer("talent", intro);
   const { pending, submit } = usePlanAction(onPlanAction);
 
   const freeIcon = (
@@ -54,15 +59,20 @@ export const TalentPlans = ({
     </svg>
   );
 
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mx-auto">
+  return (<>
+    <div className={compactSignup
+      ? "mx-auto grid max-w-4xl grid-cols-1 items-stretch gap-4 @min-[48rem]:grid-cols-2"
+      : "mx-auto grid max-w-4xl grid-cols-1 gap-8 md:grid-cols-2"}>
       <PlanCard
+        stretch={compactSignup}
+        compact={compactSignup}
         planType="free"
+        primaryLabel={compactSignup ? "Continue on Free" : undefined}
         title="Free Account"
         description="Get Started Instantly"
         price={0.0}
         icon={freeIcon}
-        features={["Build your profile", "Apply to jobs", "Get Interview Invites", "Send and receive messages for free (Limited)", "Follow employers and other users to keep track of job postings and updates"]}
+        features={compactSignup ? ["Build your profile", "Apply and get interview invites", "Limited free messaging", "Follow employers and members"] : ["Build your profile", "Apply to jobs", "Get Interview Invites", "Send and receive messages for free (Limited)", "Follow employers and other users to keep track of job postings and updates"]}
         ctaText={freeCtaText}
         isSelected={selectedPlan === "free"}
         onSelect={onSelectPlan}
@@ -71,16 +81,28 @@ export const TalentPlans = ({
         variant="default"
         disableWhenNotSelected={false}
         alwaysActive={alwaysActive}
-        showPayLater={showPayLater}
+        showPayLater={showPayLater && !compactSignup}
       />
 
       <PlanCard
+        stretch={compactSignup}
+        compact={compactSignup}
         planType="public"
         title="Public Listing"
         description="Your ticket to visibility"
         price={1.99}
+        priceContent={publicPriceContent ?? (offer.options.public && <>
+          <span className={compactSignup ? "text-3xl font-bold" : "text-5xl font-bold"}>{offer.monthly("public")}</span>
+          <span className="ml-2 text-gray-300">/month</span>
+        </>)}
+        offerAction={<IntroAction offer={offer} plan="public" />}
         icon={publicIcon}
-        features={[
+        features={compactSignup ? [
+          "Stay visible 24/7 with premium placement",
+          "Showcase your skills to employers",
+          "Unlimited messaging",
+          "Shareable public portfolio",
+        ] : [
           "Stay discoverable 24/7",
           "Stand out with a premium placement",
           "Showcase your skills to the right audience",
@@ -98,5 +120,6 @@ export const TalentPlans = ({
         showPayLater={showPayLater}
       />
     </div>
-  );
+    <IntroCheckout offer={offer} />
+  </>);
 };

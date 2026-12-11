@@ -14,6 +14,8 @@ export const PlanCard = ({
   title,
   description,
   price,
+  priceContent,
+  offerAction,
   icon,
   features = [],
   ctaText,
@@ -26,6 +28,11 @@ export const PlanCard = ({
   alwaysActive = false,
   showPayLater = true,
   primaryLabel: suppliedPrimaryLabel,
+  stretch = false,
+  compact = false,
+  dashboardLayout = false,
+  signupSpacing = false,
+  paddingClassName = compact ? "p-5" : dashboardLayout ? "p-6" : "p-8",
 }) => {
   const buttonsDisabled =
     pending || (disableWhenNotSelected && !isSelected && !alwaysActive);
@@ -55,7 +62,7 @@ export const PlanCard = ({
 
   const getButtonClasses = () => {
     const baseClasses =
-      "w-full py-4 rounded-full font-semibold transition-all duration-300 cursor-pointer border border-[#5F8DD7]";
+      `w-full ${compact ? "min-h-11 py-2.5 text-sm" : "py-4"} rounded-full font-semibold transition-all duration-300 cursor-pointer border border-[#5F8DD7]`;
 
     if (variant === "highlighted") {
       return `${baseClasses} ${
@@ -76,6 +83,47 @@ export const PlanCard = ({
     if (!pending && onSelect) onSelect(planType);
   };
 
+  const primaryAction = (
+    <motion.button
+      type="button"
+      initial={{ opacity: 0, y: 12 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true }}
+      transition={{
+        duration: 0.5,
+        ease: smoothEase,
+        delay: 0.35 + features.length * 0.06,
+      }}
+      whileHover={{ scale: 1.02 }}
+      whileTap={{ scale: 0.98 }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onCTAClick?.(planType, "payNow");
+      }}
+      disabled={buttonsDisabled}
+      aria-busy={pending}
+      className={getButtonClasses()}
+    >
+      {primaryLabel}
+    </motion.button>
+  );
+  const secondaryAction = !hidePayLater && (
+    <motion.button
+      type="button"
+      whileHover={{ scale: 1.02 }}
+      whileTap={{ scale: 0.98 }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onCTAClick?.(planType, "payLater");
+      }}
+      disabled={buttonsDisabled}
+      aria-busy={pending}
+      className={`w-full ${compact ? "min-h-10 py-2 text-sm" : "py-4"} rounded-full font-semibold border border-gray-500 text-gray-300 hover:bg-gray-700 transition-all duration-300`}
+    >
+      Subscribe Later
+    </motion.button>
+  );
+
   return (
     <motion.div
       onClick={handleCardClick}
@@ -95,14 +143,14 @@ export const PlanCard = ({
           ? "0 8px 32px -8px rgba(59, 130, 246, 0.2)"
           : "0 4px 24px -8px rgba(0, 0, 0, 0.2)",
       }}
-      className={`rounded-3xl p-8 cursor-pointer transition-colors duration-300 ${
+      className={`rounded-3xl ${paddingClassName} cursor-pointer transition-colors duration-300 ${stretch ? "flex h-full min-w-0 flex-col" : dashboardLayout ? "min-w-0 md:flex md:flex-col" : ""} ${
         isSelected ? "ring-2 ring-blue-500" : "hover:ring-1 hover:ring-blue-400"
       }`}
       style={{ background: getBackground() }}
     >
       {/* Icon and Title */}
-      <div className="flex items-center mb-4">
-        <motion.div
+      <div className={compact ? "mb-2 flex min-h-7 items-center" : dashboardLayout ? "mb-3 flex items-center" : "flex items-center mb-4"}>
+        {!compact && <motion.div
           initial={{ opacity: 0, scale: 0.6, rotate: -10 }}
           whileInView={{ opacity: 1, scale: 1, rotate: 0 }}
           viewport={{ once: true }}
@@ -110,13 +158,13 @@ export const PlanCard = ({
           className={`w-8 h-8 ${getIconColor()} mr-3`}
         >
           {icon}
-        </motion.div>
+        </motion.div>}
         <motion.h3
           initial={{ opacity: 0, x: -12 }}
           whileInView={{ opacity: 1, x: 0 }}
           viewport={{ once: true }}
           transition={{ duration: 0.5, ease: smoothEase, delay: 0.15 }}
-          className="text-2xl font-bold text-white"
+          className={compact ? "text-xl font-bold text-white" : "text-2xl font-bold text-white"}
         >
           {title}
         </motion.h3>
@@ -128,7 +176,7 @@ export const PlanCard = ({
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true }}
         transition={{ duration: 0.5, ease: smoothEase, delay: 0.2 }}
-        className={`${getTextColor()} mb-6`}
+        className={`${getTextColor()} ${compact ? "mb-2 text-sm" : dashboardLayout ? "mb-3" : "mb-6"}`}
       >
         {description}
       </motion.p>
@@ -139,16 +187,18 @@ export const PlanCard = ({
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true }}
         transition={{ duration: 0.5, ease: smoothEase, delay: 0.25 }}
-        className="mb-8"
+        className={compact ? `${signupSpacing ? "mb-5" : "mb-3"} leading-tight` : dashboardLayout ? "mb-5" : "mb-8"}
       >
-        <span className="text-5xl font-bold text-white">
-          ${price.toFixed(2)}
-        </span>
-        <span className={`${getTextColor()} ml-2`}>/month</span>
+        {priceContent ?? <>
+          <span className={compact ? "text-3xl font-bold text-white" : "text-5xl font-bold text-white"}>
+            ${price.toFixed(2)}
+          </span>
+          <span className={`${getTextColor()} ml-2`}>/month</span>
+        </>}
       </motion.div>
 
       {/* Features List */}
-      <div className="space-y-4 mb-8">
+      <div className={compact ? `${signupSpacing ? "mb-5" : "mb-3"} space-y-1.5 text-sm` : dashboardLayout ? "mb-5 space-y-2" : "space-y-4 mb-8"}>
         {features.map((feature, index) => (
           <motion.div
             key={index}
@@ -160,7 +210,7 @@ export const PlanCard = ({
               ease: smoothEase,
               delay: 0.3 + index * 0.06,
             }}
-            className="flex items-center"
+            className={dashboardLayout ? "flex items-start" : "flex items-center"}
           >
             <motion.svg
               initial={{ scale: 0 }}
@@ -172,7 +222,7 @@ export const PlanCard = ({
                 damping: 12,
                 delay: 0.35 + index * 0.06,
               }}
-              className="w-5 h-5 text-green-400 mr-3 flex-shrink-0"
+              className={compact ? "mr-2 size-4 shrink-0 text-green-400" : "w-5 h-5 text-green-400 mr-3 flex-shrink-0"}
               fill="currentColor"
               viewBox="0 0 20 20"
             >
@@ -182,54 +232,16 @@ export const PlanCard = ({
                 clipRule="evenodd"
               />
             </motion.svg>
-            <span className={getFeatureTextColor()}>{feature}</span>
+            <span className={`${getFeatureTextColor()} ${dashboardLayout ? "min-w-0 wrap-break-word" : ""}`}>{feature}</span>
           </motion.div>
         ))}
       </div>
 
-      {/* CTA Buttons */}
-      <div className="space-y-3">
-        {/* PAY NOW */}
-        <motion.button
-          type="button"
-          initial={{ opacity: 0, y: 12 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          transition={{
-            duration: 0.5,
-            ease: smoothEase,
-            delay: 0.35 + features.length * 0.06,
-          }}
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          onClick={(e) => {
-            e.stopPropagation();
-            onCTAClick?.(planType, "payNow");
-          }}
-          disabled={buttonsDisabled}
-          aria-busy={pending}
-          className={getButtonClasses()}
-        >
-          {primaryLabel}
-        </motion.button>
-
-        {/* PAY LATER */}
-        {!hidePayLater && (
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-            onClick={(e) => {
-              e.stopPropagation();
-              onCTAClick?.(planType, "payLater");
-            }}
-            disabled={buttonsDisabled}
-            aria-busy={pending}
-            className="w-full py-4 rounded-full font-semibold border border-gray-500 text-gray-300 hover:bg-gray-700 transition-all duration-300"
-          >
-            Subscribe Later
-          </motion.button>
-        )}
+      <div className={compact ? `mt-auto ${signupSpacing ? "space-y-3" : "space-y-2"}` : stretch ? "mt-auto space-y-3" : dashboardLayout ? "space-y-3 md:mt-auto" : "space-y-3"}>
+        {offerAction}
+        {stretch && secondaryAction}
+        {primaryAction}
+        {!stretch && secondaryAction}
       </div>
     </motion.div>
   );

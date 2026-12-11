@@ -47,7 +47,7 @@ const subscriptionSchema = new mongoose.Schema(
 
     flutterwavePlanId: {
       type: String,
-      required() { return this.provider === "flutterwave"; },
+      required() { return this.provider === "flutterwave" && !this.introExpiresAt && !this.introOfferRef; },
       index: true,
     },
 
@@ -59,6 +59,9 @@ const subscriptionSchema = new mongoose.Schema(
     },
 
     grantAttemptId: String,
+    introExpiresAt: Date,
+    introOfferRef: { type: String, select: false },
+    graceEndsAt: Date,
 
     plan: {
       type: String,
