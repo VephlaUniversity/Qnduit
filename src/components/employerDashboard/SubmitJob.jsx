@@ -9,6 +9,7 @@ import JobForm from "../jobs/JobForm";
 import { validateJobSalary } from "../utils/jobSalaryValidation";
 import { deadlineError, jobDateKey } from "../utils/jobDeadline";
 import { useSearchParams } from "react-router-dom";
+import PremiumOfferPrompt from "../subscriptions/PremiumOfferPrompt";
 
 const SubmitJob = () => {
   const { toast } = useToast();
@@ -23,6 +24,7 @@ const SubmitJob = () => {
   const [savedDeadline, setSavedDeadline] = useState("");
   const [loadingJob, setLoadingJob] = useState(true);
   const [jobError, setJobError] = useState("");
+  const [jobLimitReached, setJobLimitReached] = useState(false);
   const [editingJobId, setEditingJobId] = useState(null);
 
   const [formData, setFormData] = useState({
@@ -55,6 +57,7 @@ const SubmitJob = () => {
     setApplicationErrors({});
     setEditingJobId(null);
     setJobError("");
+    setJobLimitReached(false);
     setDeadlineMessage("");
     setSavedDeadline("");
     if (!isEditing) {
@@ -275,11 +278,10 @@ const SubmitJob = () => {
       if (errors?.applicationType || errors?.applicationUrl) setApplicationErrors(errors);
       else if (errors?.deadlineDate) reportDeadlineError(errors.deadlineDate);
       else if (errors && (errors.minSalary || errors.maxSalary)) reportSalaryErrors(errors);
+      else if (err.response?.data?.code === "JOB_POST_LIMIT_REACHED") setJobLimitReached(true);
       else toast({
         title: "Error",
-        description: err.response?.data?.code === "JOB_POST_LIMIT_REACHED"
-          ? "You’ve reached the Free plan limit of 10 jobs. Upgrade to a paid plan to post more jobs."
-          : err.response?.status === 401 ? "Your session expired. Please sign in again."
+        description: err.response?.status === 401 ? "Your session expired. Please sign in again."
             : err.response?.status === 403 ? "You are not authorized to save this job."
               : err.response?.status === 404 ? "Job not found. Return to My Jobs and try again."
                 : err.response?.status === 400 ? "Please check the job details and try again."
@@ -307,7 +309,9 @@ const SubmitJob = () => {
 
   return <JobForm {...{ isEditing, formData, setFormData, featuredImage, featuredImageRef, photos, photosRef,
     handleFeaturedImage, handlePhotosUpload, removePhoto, setFeaturedImage, handleInputChange,
-    salaryErrors, applicationErrors, deadlineMessage, savedDeadline, saving }} onCancel={() => navigate("/dashboard/my-job")} onSubmit={handleSubmit} />;
+    salaryErrors, applicationErrors, deadlineMessage, savedDeadline, saving }} onCancel={() => navigate("/dashboard/my-job")} onSubmit={handleSubmit}>
+    {jobLimitReached && <PremiumOfferPrompt feature="jobs" />}
+  </JobForm>;
 };
 
 export default SubmitJob;

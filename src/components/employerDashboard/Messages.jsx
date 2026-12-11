@@ -1,4 +1,5 @@
 import MessageAttachment from "./MessageAttachment";
+import PremiumOfferPrompt from "../subscriptions/PremiumOfferPrompt";
 import {
   MESSAGE_FILE_ACCEPT,
   validateMessageFiles,
@@ -221,6 +222,8 @@ export const Messages = () => {
   const [conversationVersion, setConversationVersion] = useState(0);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
+  const [limitedSession, setLimitedSession] = useState("");
+  const messagingLimited = Boolean(accountKey && sessionToken && limitedSession === `${accountKey}:${sessionToken}`);
   const pane = useRef(null);
   const chatListPane = useRef(null);
   const composer = useRef(null);
@@ -1232,6 +1235,7 @@ export const Messages = () => {
       if (sendAttempts.current.get(key) === attempt)
         sendAttempts.current.delete(key);
       if (!sameSession()) return;
+      setLimitedSession("");
       if ((draftRevisions.current.get(key) || 0) === revision)
         setMessageInput((value) => (value === text ? "" : value));
       const sentFiles = new Set(files.map((entry) => entry.id));
@@ -1297,6 +1301,10 @@ export const Messages = () => {
         });
       }
     } catch (error) {
+      if (sameSession() && error.response?.data?.code === "TALENT_MESSAGE_LIMIT_REACHED") {
+        setLimitedSession(session);
+        return;
+      }
       if (current() && error.response?.status === 401) setAuthExpired(true);
       if (current())
         setSendError(
@@ -1593,6 +1601,10 @@ export const Messages = () => {
             onSubmit={handleSendMessage}
             className="min-w-0 shrink-0 p-4 border-t border-white/10"
           >
+            {messagingLimited && <>
+              <p className="text-sm text-gray-400">You’ve reached the Free plan limit of five sent messages.</p>
+              <PremiumOfferPrompt feature="messaging" />
+            </>}
             {sendError && (
               <p className="mb-2 text-sm text-red-400" role="alert">
                 {sendError}

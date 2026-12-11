@@ -1,3 +1,4 @@
+import PremiumOfferPrompt from "../subscriptions/PremiumOfferPrompt";
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
@@ -43,6 +44,8 @@ export default function ProfileViewHistory() {
       </p>
       {!userId || !["talent", "employer"].includes(userType) ? (
         <p role="alert">Sign in to view your profile history.</p>
+      ) : error?.code === "PREMIUM_OFFER_REQUIRED" ? (
+        <PremiumOfferPrompt feature="profile_views" />
       ) : error ? (
         <div role="alert">
           <p>

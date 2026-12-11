@@ -1,5 +1,5 @@
-
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import PremiumOfferPrompt from "./subscriptions/PremiumOfferPrompt";
 import axios from "axios";
 import {
   Sparkles,
@@ -779,6 +779,7 @@ export default function CvRewriteSection({ owner }) {
           Your existing master CV remains available.
         </p>
 
+        <PremiumOfferPrompt feature="cv_rewrite" />
         <a
           href="/talent-dashboard/my-plan"
           className={`${primaryButtonClass} mt-4`}

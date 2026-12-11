@@ -15,6 +15,7 @@ import { applicationEvent } from "../services/notifications.js";
 import { publicImageUrl } from "../utils/publicTalentProfile.js";
 import { selectActiveSavedCv, activeSavedCv } from "../services/activeTalentCv.js";
 import { publicCvAsset } from "../services/publicTalentCv.js";
+import { resolveSubscriptionStatus } from "../services/subscriptionStatus.js";
 
 // Apply for job
 export const applyForJob = async (req, res, next) => {
@@ -104,6 +105,8 @@ export const getMyApplications = async (req, res, next) => {
       return res.json({ success: true, ...await talentApplicationSummary(applicantId) });
     }
 
+    const access = await resolveSubscriptionStatus({ accountId: applicantId, role: "talent" });
+    const trackingLocked = !access.eligibility.talentPublicProfile;
     const applications = await JobApplication.find({
       applicantId,
     })
@@ -125,7 +128,14 @@ export const getMyApplications = async (req, res, next) => {
         status: row.status, appliedAt: row.appliedAt, createdAt: row.createdAt,
         jobId: row.jobId ? publicAdminJob(row.jobId) : null })),
     ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-    res.status(200).json({ success: true, applications: combined });
+    if (trackingLocked) {
+      // Job details still need these records to show that the user applied.
+      for (const application of combined) {
+        delete application.status;
+        delete application.updatedAt;
+      }
+    }
+    res.status(200).json({ success: true, applications: combined, trackingLocked });
   } catch (error) {
     if (req.query.summaryOnly === "true") {
       return res.status(503).json({ success: false, message: "Unable to load your application figures. Please try again." });

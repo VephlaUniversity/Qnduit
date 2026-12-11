@@ -1,3 +1,4 @@
+import PremiumOfferPrompt from "../subscriptions/PremiumOfferPrompt";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Search, MapPin, Briefcase, Loader2 } from "lucide-react";
@@ -54,7 +55,8 @@ export const TalentMyApplied = () => {
         }
         setSnapshot({ key, activities: data.activities, pagination: data.pagination });
       } catch (error) {
-        if (!controller.signal.aborted) setSnapshot({ key, error: friendlyError(error, "We couldn’t load your application activity. Please try again.") });
+        if (!controller.signal.aborted) setSnapshot({ key, locked: error.response?.data?.code === "PREMIUM_OFFER_REQUIRED",
+          error: friendlyError(error, "We couldn’t load your application activity. Please try again.") });
       }
     }
     load();
@@ -82,6 +84,7 @@ export const TalentMyApplied = () => {
         <div className="flex items-center gap-3"><div className="h-8 w-1 rounded-full bg-blue-600" /><h1 className="text-2xl font-semibold md:text-3xl">My Applied</h1></div>
         <p className="mt-2 text-sm text-gray-400">Internal applications and external Apply activity grouped by job and source, newest first.</p>
       </header>
+      {current?.locked ? <PremiumOfferPrompt feature="application_tracking" /> : <>
       <div role="tablist" aria-label="Application activity type" className="mb-6 flex gap-2 border-b border-white/10">
         {activityTabs.map((tab, index) => <button key={tab.value} type="button" role="tab" id={`activity-tab-${tab.value}`}
           aria-selected={type === tab.value} aria-controls="application-activity-panel" tabIndex={type === tab.value ? 0 : -1}
@@ -155,6 +158,7 @@ export const TalentMyApplied = () => {
           </nav>
         </>}
       </section>
+      </>}
     </div>
   );
 };

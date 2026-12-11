@@ -1,3 +1,4 @@
+import PremiumOfferPrompt from "../../../subscriptions/PremiumOfferPrompt";
 import PortfolioLayoutControls from "./PortfolioLayoutControls";
 import { samePortfolioLayout } from "../../../utils/portfolioLayoutDraft";
 import { useEffect, useId, useRef, useState } from "react";
@@ -42,6 +43,7 @@ function AppearanceUpgradeCard() {
           <span className="min-w-0 pt-0.5">{benefit}</span>
         </li>)}
       </ul>
+      <PremiumOfferPrompt feature="portfolio_themes" />
       <Button asChild className="min-h-12 w-full whitespace-normal rounded-xl bg-blue-600 px-5 py-3 text-base font-semibold text-white hover:bg-blue-500 focus-visible:border-blue-300 focus-visible:ring-blue-300/50">
         <Link to="/talent-dashboard/my-plan">View My Packages</Link>
       </Button>

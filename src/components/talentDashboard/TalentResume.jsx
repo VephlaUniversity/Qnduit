@@ -1,3 +1,4 @@
+import PremiumOfferPrompt from "../subscriptions/PremiumOfferPrompt";
 import { changePortfolioField, portfolioEditorDraft, portfolioEditorMetadata, portfolioEditorProject, portfolioProjectAllowance, portfolioSaveFailure, queuePortfolioFiles, takePortfolioFiles } from "../utils/portfolioSelection.js";
 import { validatePortfolioFieldSize } from "../../../backend/src/utils/portfolioMetadata.js";
 import SavedChoiceSelect from "./SavedChoiceSelect";
@@ -756,6 +757,7 @@ const TalentResumeEditor = ({ extractionOwner }) => {
               : entitlementReady && !paidPortfolio && projectCount >= portfolioLimit
                 ? "You've reached your free plan limit." : null}
           </p>
+          {entitlementReady && !paidPortfolio && projectCount >= portfolioLimit && <PremiumOfferPrompt feature="extra_projects" />}
           {pendingPortfolioCount > 0 && <p role="status" aria-live="polite" className="mb-4 text-sm text-gray-400">
             {entitlementReady ? "Preparing selected images..." : "Checking your portfolio allowance. Your selected images are retained."}
           </p>}

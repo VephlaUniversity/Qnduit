@@ -127,6 +127,7 @@ const talentSchema = new mongoose.Schema(
       default: false,
     },
 
+    messageCreationVersion: { type: Number, select: false },
     accountStatus: {
       type: String,
       enum: ["active", "suspended"],

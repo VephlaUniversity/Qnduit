@@ -6,8 +6,35 @@ import Message from "../models/Message.js";
 import { attachmentFingerprint, publicAttachment } from "../utils/messageAttachments/validate.js";
 import Talent from "../models/Talent.js";
 import Employer from "../models/Employer.js";
+import { resolveSubscriptionStatus } from "../services/subscriptionStatus.js";
 
 const validId = value => typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
+const FREE_MESSAGE_LIMIT = 5;
+const MESSAGE_LIMIT_REACHED = "TALENT_MESSAGE_LIMIT_REACHED";
+
+async function saveMessage(role, data, upload) {
+  const message = new Message(data);
+  const save = (session) => {
+    if (upload) upload.attempted = true;
+    return message.save({ session });
+  };
+  if (role !== "talent") return save(null);
+
+  const access = await resolveSubscriptionStatus({ accountId: data.sender, role });
+  if (access.eligibility.talentPublicProfile) return save(null);
+
+  return mongoose.connection.transaction(async session => {
+    // Serialize quota checks and message inserts for the same Free account.
+    const owner = await Talent.updateOne({ _id: data.sender, accountStatus: { $ne: "suspended" } },
+      { $inc: { messageCreationVersion: 1 } }, { session, timestamps: false });
+    if (owner.matchedCount !== 1) throw new Error("Messaging account is unavailable");
+    const sent = await Message.countDocuments({ sender: data.sender, senderModel: "Talent" })
+      .limit(FREE_MESSAGE_LIMIT).session(session);
+    if (sent >= FREE_MESSAGE_LIMIT) throw Object.assign(new Error("You’ve reached the Free plan limit of five sent messages."),
+      { code: MESSAGE_LIMIT_REACHED });
+    return save(session);
+  });
+}
 
 // Resolve only the account type verified by authentication, not another collection's ID.
 const getUserRole = async (userId, sessionRole) => {
@@ -58,8 +85,7 @@ export const sendMessage = async (req, res) => {
     if (req.attachmentUpload && (req.attachmentUpload.controller.signal.aborted || res.destroyed)) return;
     let message;
     try {
-      if (attachments.length) req.attachmentUpload.attempted = true;
-      message = await Message.create({
+      message = await saveMessage(req.user.role, {
         ...(attachments.length ? { _id: req.attachmentUpload.messageId, attachments } : {}),
         sender: senderId,
         senderModel: senderData.role,
@@ -67,11 +93,15 @@ export const sendMessage = async (req, res) => {
         recipientModel,
         text,
         ...(clientMessageId !== undefined ? { clientMessageId } : {}),
-      });
+      }, req.attachmentUpload);
     } catch (error) {
-      if (clientMessageId !== undefined && error.code === 11000) {
+      if (clientMessageId !== undefined && [11000, MESSAGE_LIMIT_REACHED].includes(error.code)) {
         const existing = await Message.findOne(identity).select("+attachments.sha256");
         if (existing) { if (req.attachmentUpload) req.attachmentUpload.attempted = false; return replay(existing); }
+      }
+      if (error.code === MESSAGE_LIMIT_REACHED) {
+        if (req.attachmentUpload) req.attachmentUpload.attempted = false;
+        return res.status(403).json({ success: false, code: error.code, message: error.message });
       }
       throw error;
     }
