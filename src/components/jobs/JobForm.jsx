@@ -28,7 +28,7 @@ function JobMediaPreview({ media, imageOnly = false }) {
 
 export default function JobForm({ isEditing, formData, setFormData, featuredImage, featuredImageRef, photos, photosRef,
   handleFeaturedImage, handlePhotosUpload, removePhoto, setFeaturedImage, handleInputChange,
-  salaryErrors = {}, applicationErrors = {}, deadlineMessage = "", savedDeadline = "", saving, onCancel, onSubmit, formError = "" }) {
+  salaryErrors = {}, applicationErrors = {}, deadlineMessage = "", savedDeadline = "", saving, onCancel, onSubmit, formError = "", children }) {
   const [featuredImageError, setFeaturedImageError] = useState("");
   const selectFeaturedImage = event => {
     const file = event.target.files?.[0];
@@ -424,6 +424,7 @@ export default function JobForm({ isEditing, formData, setFormData, featuredImag
           </div>
         </div>
 
+        {children}
         {/* Submit */}
         <div className="flex flex-wrap justify-end gap-3">
           <button onClick={() => onCancel()} disabled={saving}

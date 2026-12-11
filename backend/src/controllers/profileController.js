@@ -1,3 +1,4 @@
+import { resolveSubscriptionStatus } from "../services/subscriptionStatus.js";
 import { talentLocation } from "../utils/talentLocation.js";
 import { profileViewSummaryRange } from "../utils/profileViewSummary.js";
 import Talent from "../models/Talent.js";
@@ -264,6 +265,10 @@ export const getProfileViews = async (req, res, next) => {
       return res.status(400).json({
         message: "Invalid pagination: page >= 1 and limit 1–50 required",
       });
+    }
+    const subscription = await resolveSubscriptionStatus({ accountId: req.user._id, role: req.user.role });
+    if (!subscription.paidEligible) {
+      return res.status(403).json({ code: "PREMIUM_OFFER_REQUIRED", message: "Profile view history requires a paid plan." });
     }
     const filter = { targetType: req.params.userType, targetId: req.user._id };
     const [rows, total] = await Promise.all([

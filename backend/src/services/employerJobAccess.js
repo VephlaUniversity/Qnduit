@@ -3,7 +3,7 @@ import Employer from "../models/Employer.js";
 import Job from "../models/Job.js";
 import { resolveSubscriptionStatus } from "./subscriptionStatus.js";
 
-const FREE_JOB_LIMIT = 10;
+const FREE_JOB_LIMIT = 20;
 const accessError = (message, status, code) => Object.assign(new Error(message), { status, code });
 
 export async function checkEmployerJobAccess(employerId, { session = null } = {}) {
@@ -16,7 +16,7 @@ export async function checkEmployerJobAccess(employerId, { session = null } = {}
     if (!subscription.eligibility.unlimitedJobPosting) {
       const count = await Job.countDocuments({ employer: employerId }).session(session);
       if (count >= FREE_JOB_LIMIT) {
-        throw accessError("Your Free account has reached its limit of 10 stored jobs. Choose a paid plan to post more.", 403, "JOB_POST_LIMIT_REACHED");
+        throw accessError(`Your Free account has reached its limit of ${FREE_JOB_LIMIT} stored jobs. Choose a paid plan to post more.`, 403, "JOB_POST_LIMIT_REACHED");
       }
     }
   } catch (error) {

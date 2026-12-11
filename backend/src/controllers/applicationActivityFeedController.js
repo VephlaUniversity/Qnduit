@@ -1,3 +1,4 @@
+import { resolveSubscriptionStatus } from "../services/subscriptionStatus.js";
 import JobApplication from "../models/JobApplication.js";
 import AdminJobApplication from "../models/AdminJobApplication.js";
 import Activity from "../models/ExternalApplicationActivity.js";
@@ -73,6 +74,10 @@ export async function getApplicationActivityFeed(req, res) {
     return res.status(400).json({ success: false, message: "Invalid activity filters or pagination." });
   }
   try {
+    const subscription = await resolveSubscriptionStatus({ accountId: req.user._id, role: "talent" });
+    if (!subscription.eligibility.talentPublicProfile) {
+      return res.status(403).json({ code: "PREMIUM_OFFER_REQUIRED", message: "Application tracking requires a paid plan." });
+    }
     const internal = type !== "external";
     const pipeline = internalStages(req.user._id, "employer", internal && source !== "admin");
     if (internal && source !== "employer") pipeline.push({ $unionWith: {

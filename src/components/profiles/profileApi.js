@@ -25,6 +25,7 @@ export async function profileRequest(path, options = {}) {
       response.status >= 500 ? SERVER_ERROR : safeText(data.message, fallback),
     );
     error.status = response.status;
+    error.code = data.code;
     throw error;
   }
   return data;

@@ -6,11 +6,13 @@ import { applicationStatusLabel } from "../utils/applicationStatus";
 import JobImage from "../jobs/JobImage";
 import { useSearchParams } from "react-router-dom";
 import { readApplicantSearch, writeApplicantSearch } from "../employerDashboard/applicantSearch";
+import PremiumOfferPrompt from "../subscriptions/PremiumOfferPrompt";
 
 const RecentApplication = ({ pageSize } = {}) => {
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [trackingLocked, setTrackingLocked] = useState(false);
   const [params, setParams] = useSearchParams();
   const { page: requestedPage } = readApplicantSearch(params);
   const totalPages = pageSize ? Math.max(1, Math.ceil(applications.length / pageSize)) : 1;
@@ -49,6 +51,7 @@ const RecentApplication = ({ pageSize } = {}) => {
           dateApplied: new Date(app.createdAt).toLocaleDateString(),
         }));
 
+        setTrackingLocked(res.data.trackingLocked === true);
         setApplications(formatted);
       } catch (error) {
         console.error("Failed to fetch applications", error);
@@ -87,6 +90,7 @@ const RecentApplication = ({ pageSize } = {}) => {
       <h2 className="text-xl font-semibold text-white mb-6">
         Job Applied Recently
       </h2>
+      {trackingLocked && applications.length > 0 && <PremiumOfferPrompt feature="application_tracking" />}
       <div className="overflow-x-auto thin-scroll">
         <table className="w-full">
           <thead>
@@ -161,7 +165,7 @@ const RecentApplication = ({ pageSize } = {}) => {
                     <span
                       className={`px-4 py-2 rounded-full text-sm font-medium ${app.statusColor}`}
                     >
-                      {applicationStatusLabel(app.status)}
+                      {trackingLocked ? "Submitted" : applicationStatusLabel(app.status)}
                     </span>
                   </td>
                   <td className="py-4 px-4 text-gray-300 text-base">
