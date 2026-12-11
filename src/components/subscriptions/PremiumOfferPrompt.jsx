@@ -140,7 +140,7 @@ function OfferForSession({ actor, feature, token }) {
             <Lock aria-hidden="true" className="size-4 shrink-0 text-blue-400" />
             {featureHeadings[feature] ?? "Unlock premium access"}
           </h2>
-          <p className="mt-2 text-sm leading-6 text-gray-300">Pay $0.99 today to begin. 2 days full access, then $5.99/month.</p>
+          <p className="mt-2 text-sm leading-6 text-gray-300">Pay $1.00 today to begin. 2 days full access, then $5.99/month.</p>
           {expired ? <p role="status" className="mt-1 text-sm text-gray-300">This offer has ended.</p>
             : left !== null && <p className="mt-1 text-sm tabular-nums text-blue-200" role="timer">Offer ends in {formatRemaining(left)}</p>}
           {notice && <p role="alert" className="mt-1 text-sm text-blue-100">{notice}</p>}
@@ -148,7 +148,7 @@ function OfferForSession({ actor, feature, token }) {
         </div>
         <button type="button" onClick={pay} disabled={working || expired}
           className="min-h-11 w-full shrink-0 whitespace-nowrap rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 disabled:cursor-not-allowed disabled:opacity-60 @min-[34rem]:w-auto">
-          {working ? "Please wait…" : "Pay $0.99"}
+          {working ? "Please wait…" : "Pay $1.00"}
         </button>
       </div>
     </section>
