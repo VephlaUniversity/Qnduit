@@ -50,6 +50,13 @@ export function createApiRateLimits({ authenticate = resolveAuthentication, stor
 
     if (
       req.method === "POST" &&
+      requestPath === "/api/payments/bachs/webhook"
+    ) {
+      return next();
+    }
+
+    if (
+      req.method === "POST" &&
       /^\/api\/talents\/public\/[^/]+\/enquiries\/?$/.test(requestPath)
     ) {
       return run(

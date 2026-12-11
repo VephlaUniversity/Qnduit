@@ -12,9 +12,37 @@ const employerSubscriptionSchema = new mongoose.Schema(
 
     provider: {
       type: String,
-      enum: ["flutterwave", "no_charge"],
+      enum: ["flutterwave", "bachs", "no_charge"],
       default: "flutterwave",
       required: true,
+    },
+
+    providerCustomerId: {
+      type: String,
+      trim: true,
+    },
+
+    providerSubscriptionId: {
+      type: String,
+      trim: true,
+    },
+
+    providerProductId: {
+      type: String,
+      trim: true,
+    },
+
+    providerStatus: {
+      type: String,
+      trim: true,
+    },
+
+    providerEventCreatedAt: {
+      type: Date,
+    },
+
+    providerEventId: {
+      type: String,
     },
 
     grantAttemptId: String,

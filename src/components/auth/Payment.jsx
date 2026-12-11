@@ -244,7 +244,7 @@ export const Payment = () => {
               className="w-full bg-gray-900 text-white py-3 rounded-lg font-semibold hover:bg-gray-800 transition mt-2 disabled:opacity-60 disabled:cursor-not-allowed"
               whileTap={{ scale: loading ? 1 : 0.98 }}
             >
-              {userType === "talent" && currentPlan ? "View My Plan" : loading ? "Connecting to Flutterwave..."
+              {userType === "talent" && currentPlan ? "View My Plan" : loading ? "Connecting Payment Provider..."
                 : zero ? "Activate subscription — $0.00"
                   : discount.quote ? `Continue to Payment — ${formatCheckoutUsd(discount.quote.payableMinor)}`
                     : !validPlan ? "Select a Valid Plan"

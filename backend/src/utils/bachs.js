@@ -1,76 +1,202 @@
 
+import axios from "axios";
 import process from "node:process";
-import { Bachs } from "@bachs/sdk";
+import { webhooks } from "@bachs/sdk";
 
 let client;
+let configuredApiKey;
 
-const supportedProviders = new Set(["flutterwave", "bachs"]);
-
-/**
- * Determines which provider should initialize NEW subscription checkouts.
- *
- * Flutterwave remains the default to protect existing behaviour.
- * Existing payments must always be verified using their recorded provider,
- * not this setting.
- */
-export function getSubscriptionPaymentProvider() {
-  const provider = (
-    process.env.SUBSCRIPTION_PAYMENT_PROVIDER || "flutterwave"
-  ).trim().toLowerCase();
-
-  if (!supportedProviders.has(provider)) {
-    const error = new Error(
-      "SUBSCRIPTION_PAYMENT_PROVIDER must be flutterwave or bachs."
-    );
-
-    error.code = "SUBSCRIPTION_PROVIDER_CONFIGURATION";
-    error.status = 503;
-
-    throw error;
-  }
-
-  return provider;
-}
-
-/**
- * Returns the shared Bachs SDK client.
- *
- * The environment is selected automatically from the API key:
- * sk_sandbox_... -> sandbox
- * sk_live_...    -> production
- */
-export function getBachsClient() {
+const getBachsClient = () => {
   const apiKey = process.env.BACHS_API_KEY?.trim();
 
   if (!apiKey) {
-    const error = new Error("Bachs API key is not configured.");
-
-    error.code = "BACHS_CONFIGURATION_MISSING";
+    const error = new Error("BACHS_API_KEY is not configured.");
+    error.code = "BACHS_CONFIGURATION_ERROR";
     error.status = 503;
-
     throw error;
   }
 
-  if (
-    !apiKey.startsWith("sk_sandbox_") &&
-    !apiKey.startsWith("sk_live_")
-  ) {
-    const error = new Error(
-      "Bachs API key must use a recognized sandbox or live key prefix."
-    );
+  let baseURL;
 
-    error.code = "BACHS_CONFIGURATION_INVALID";
+  if (apiKey.startsWith("sk_sandbox_")) {
+    baseURL = "https://sandbox-api.bachs.io/v1";
+  } else if (apiKey.startsWith("sk_live_")) {
+    baseURL = "https://api.bachs.io/v1";
+  } else {
+    const error = new Error("Invalid Bachs API key format.");
+    error.code = "BACHS_CONFIGURATION_ERROR";
     error.status = 503;
-
     throw error;
   }
 
-  if (!client) {
-    client = new Bachs({
-      apiKey,
-      logLevel: "warn",
+  if (!client || configuredApiKey !== apiKey) {
+    client = axios.create({
+      baseURL,
+      timeout: 20000,
+      maxRedirects: 0,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "Qnduit-Backend/1.0 (+https://qnduit.com)",
+      },
     });
+
+    configuredApiKey = apiKey;
   }
 
   return client;
-}
+};
+
+const validateId = (value, label) => {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new TypeError(`${label} is required.`);
+  }
+
+  return encodeURIComponent(value.trim());
+};
+
+// Create a hosted checkout session.
+export const createBachsCheckoutSession = async (
+  payload,
+  { idempotencyKey } = {}
+) => {
+  if (!idempotencyKey || typeof idempotencyKey !== "string") {
+    throw new TypeError("A persistent Bachs idempotency key is required.");
+  }
+
+  const response = await getBachsClient().post(
+    "/checkout-sessions",
+    payload,
+    {
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+      },
+    }
+  );
+
+  const checkout = response.data;
+
+  if (!checkout?.checkout_id || !checkout?.checkout_url) {
+    const error = new Error(
+      "Bachs returned an incomplete checkout response."
+    );
+    error.code = "BACHS_INVALID_CHECKOUT_RESPONSE";
+    throw error;
+  }
+
+  return checkout;
+};
+
+// Retrieve a checkout session.
+export const getBachsCheckoutSession = async checkoutId => {
+  const id = validateId(checkoutId, "Bachs checkout ID");
+
+  const response = await getBachsClient().get(
+    `/checkout-sessions/${id}`
+  );
+
+  return response.data;
+};
+
+// Retrieve a payment.
+export const getBachsPayment = async paymentId => {
+  const id = validateId(paymentId, "Bachs payment ID");
+
+  const response = await getBachsClient().get(
+    `/payments/${id}`
+  );
+
+  return response.data;
+};
+
+// Verify Bachs webhook signature using the original request body.
+export const verifyBachsWebhook = ({ rawBody, headers }) => {
+  const secret = process.env.BACHS_WEBHOOK_SECRET?.trim();
+
+  if (!secret) {
+    const error = new Error(
+      "BACHS_WEBHOOK_SECRET is not configured."
+    );
+    error.code = "BACHS_CONFIGURATION_ERROR";
+    error.status = 503;
+    throw error;
+  }
+
+  if (!Buffer.isBuffer(rawBody)) {
+    const error = new Error(
+      "Original webhook request body is unavailable."
+    );
+    error.code = "BACHS_RAW_BODY_MISSING";
+    error.status = 400;
+    throw error;
+  }
+
+  return webhooks.constructEvent(rawBody, headers, secret);
+};
+
+
+// Retrieve an existing subscription.
+export const getBachsSubscription = async subscriptionId => {
+  const id = validateId(subscriptionId, "Bachs subscription ID");
+
+  const response = await getBachsClient().get(
+    `/subscriptions/${id}`
+  );
+
+  return response.data;
+};
+
+export const updateBachsSubscriptionPlan = async (
+  subscriptionId,
+  productId,
+  { idempotencyKey } = {}
+) => {
+  const id = validateId(subscriptionId, "Bachs subscription ID");
+
+  if (
+    typeof productId !== "string" ||
+    !productId.trim() ||
+    productId.trim().length > 64
+  ) {
+    throw new TypeError("A valid Bachs product ID is required.");
+  }
+
+  if (
+    typeof idempotencyKey !== "string" ||
+    !idempotencyKey.trim()
+  ) {
+    throw new TypeError(
+      "A persistent Bachs idempotency key is required."
+    );
+  }
+
+  const response = await getBachsClient().patch(
+    `/subscriptions/${id}`,
+    {
+      product_id: productId.trim(),
+      proration_behavior: "invoice_now",
+    },
+    {
+      headers: {
+        "Idempotency-Key": idempotencyKey.trim(),
+      },
+    }
+  );
+
+  const subscription = response.data;
+
+  if (
+    !subscription ||
+    subscription.id !== subscriptionId.trim()
+  ) {
+    const error = new Error(
+      "Bachs returned an invalid subscription update response."
+    );
+    error.code = "BACHS_INVALID_SUBSCRIPTION_RESPONSE";
+    throw error;
+  }
+
+  return subscription;
+};
+

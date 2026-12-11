@@ -30,10 +30,15 @@ import notificationRoutes from "./routes/notificationRoutes.js";
 import contactRoutes from "./routes/contactRoutes.js";
 import talentCustomDomainRoutes from "./routes/talentCustomDomainRoutes.js";
 import { createCustomDomainCorsOrigin } from "./middleware/customDomainCors.js";
+import cvRewriteRoutes from "./routes/cvRewriteRoutes.js";
 
 import {
   handleFlutterwaveWebhook,
 } from "./controllers/flutterwaveWebhookController.js";
+
+import {
+  handleBachsWebhook,
+} from "./controllers/bachsWebhookController.js";
 
 dotenv.config();
 connectDB();
@@ -41,7 +46,16 @@ connectDB();
 const app = express();
 
 // Middlewares
-app.use(express.json());
+
+app.use(express.json({
+  verify: (req, res, buf) => {
+    const requestPath = req.originalUrl.split("?")[0];
+
+    if (requestPath === "/api/payments/bachs/webhook") {
+      req.rawBody = Buffer.from(buf);
+    }
+  },
+}));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 const allowedOrigins = new Set(
@@ -102,6 +116,12 @@ app.post(
   handleFlutterwaveWebhook
 );
 
+// Bachs webhook
+app.post(
+  "/api/payments/bachs/webhook",
+  handleBachsWebhook
+);
+
 // API Routes
 app.use("/api/auth", authRoutes);
 app.use("/api/talents", talentRoutes);
@@ -125,7 +145,8 @@ app.use("/api/profiles", profileRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/talents/custom-domain", talentCustomDomainRoutes);
-
+app.use("/api/resume", resumeRoutes);
+app.use("/api/cv-rewrite", cvRewriteRoutes);
 
 // Error Handler
 app.use(errorHandler);

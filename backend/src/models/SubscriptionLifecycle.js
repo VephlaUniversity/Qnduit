@@ -52,22 +52,194 @@ export const SubscriptionCancellation = mongoose.model("SubscriptionCancellation
 
 // Verified provider evidence is retained even when it cannot activate access.
 // Unlinked renewal receipts intentionally carry no guessed account ownership.
+
 const charge = new mongoose.Schema({
-  _id: String, // flutterwave:verified transaction ID
+  _id: String,
+
+  provider: {
+    type: String,
+    enum: ["flutterwave", "bachs"],
+    default: "flutterwave",
+    required: true,
+  },
+
   transactionId: { type: String, required: true },
   txRef: { type: String, required: true },
   amount: { type: Number, required: true },
   currency: { type: String, required: true },
+
   flwRef: String,
+
   role: { type: String, enum: ["talent", "employer"] },
   account: mongoose.Schema.Types.ObjectId,
   payment: mongoose.Schema.Types.ObjectId,
   outcome: String,
 }, { timestamps: true });
+
 charge.index({ txRef: 1 });
+charge.index({ provider: 1, transactionId: 1 });
+
 export const SubscriptionCharge = mongoose.model("SubscriptionCharge", charge);
 
+const providerEvent = new mongoose.Schema({
+  _id: String, // provider:eventId
+
+  provider: {
+    type: String,
+    enum: ["flutterwave", "bachs"],
+    required: true,
+  },
+
+  eventId: {
+    type: String,
+    required: true,
+  },
+
+  eventType: {
+    type: String,
+    required: true,
+  },
+
+  providerCreatedAt: Date,
+
+  payload: {
+    type: mongoose.Schema.Types.Mixed,
+    required: true,
+  },
+
+  status: {
+    type: String,
+    enum: ["received", "processing", "processed", "ignored", "failed"],
+    default: "received",
+    required: true,
+  },
+
+  attempts: {
+    type: Number,
+    default: 0,
+  },
+
+  processingStartedAt: Date,
+  processedAt: Date,
+  lastError: {
+    type: String,
+    maxlength: 1000,
+  },
+}, {
+  timestamps: true,
+  minimize: false,
+});
+
+providerEvent.index({ status: 1, updatedAt: 1 });
+
+export const SubscriptionProviderEvent = mongoose.model(
+  "SubscriptionProviderEvent",
+  providerEvent
+);
+
 const v2History = function () { return this.requestVersion === 2; };
+
+const bachsUpgradeOperationSchema = new mongoose.Schema({
+  // Immutable identity of this provider operation.
+  subscriptionId: {
+    type: String,
+    required: true,
+    trim: true,
+    immutable: true,
+  },
+
+  fromProductId: {
+    type: String,
+    required: true,
+    trim: true,
+    immutable: true,
+  },
+
+  toProductId: {
+    type: String,
+    required: true,
+    trim: true,
+    immutable: true,
+  },
+
+  customerId: {
+    type: String,
+    trim: true,
+    immutable: true,
+  },
+
+  idempotencyKey: {
+    type: String,
+    required: true,
+    trim: true,
+    immutable: true,
+  },
+
+  requestStatus: {
+    type: String,
+    enum: [
+      "prepared",
+      "submitting",
+      "accepted",
+      "unconfirmed",
+      "rejected",
+    ],
+    required: true,
+    default: "prepared",
+  },
+
+  requestStartedAt: Date,
+  requestRespondedAt: Date,
+
+  // Subscription update webhook evidence.
+  subscriptionEventId: String,
+  subscriptionEventCreatedAt: Date,
+  subscriptionProductId: String,
+
+  // Invoice evidence.
+  invoiceId: String,
+
+  invoiceStatus: {
+    type: String,
+    enum: ["draft", "open", "paid", "uncollectible", "void"],
+  },
+
+  invoiceCurrency: {
+    type: String,
+    match: /^[A-Z]{3}$/,
+  },
+
+  invoiceTotalMinor: {
+    type: Number,
+    min: 0,
+    validate: Number.isSafeInteger,
+  },
+
+  invoicePaidMinor: {
+    type: Number,
+    min: 0,
+    validate: Number.isSafeInteger,
+  },
+
+  invoiceRemainingMinor: {
+    type: Number,
+    min: 0,
+    validate: Number.isSafeInteger,
+  },
+
+  invoiceCreatedEventId: String,
+  invoiceCreatedEventAt: Date,
+
+  invoicePaidEventId: String,
+  invoicePaidEventAt: Date,
+
+  invoiceFailedEventId: String,
+  invoiceFailedEventAt: Date,
+}, {
+  _id: false,
+  strict: "throw",
+});
+
 const downgrade = new mongoose.Schema({
   _id: String, // Legacy: activation key. V2: Employer-scoped request idempotency key.
   role: { type: String, enum: ["talent", "employer"], required: true },
@@ -99,10 +271,21 @@ const downgrade = new mongoose.Schema({
   // Source activation evidence versus a future payment funding this request.
   sourcePayment: { type: mongoose.Schema.Types.ObjectId, ref: "EmployerPayment", immutable: v2History },
   payment: { type: mongoose.Schema.Types.ObjectId, ref: "EmployerPayment" },
+  providerUpgrade: {
+    type: bachsUpgradeOperationSchema,
+  },
   appliedGeneration: { type: Number, min: 0, validate: Number.isSafeInteger },
 }, { timestamps: true });
 downgrade.pre("validate", function () {
   if (this.requestVersion !== 2 && this.status !== "pending") this.invalidate("status", "Legacy downgrade records remain pending.");
   for (const [field, message] of validateEmployerPlanHistory(this)) this.invalidate(field, message);
+});
+downgrade.index({
+  "providerUpgrade.subscriptionId": 1,
+  status: 1,
+});
+
+downgrade.index({
+  "providerUpgrade.invoiceId": 1,
 });
 export const SubscriptionDowngrade = mongoose.model("SubscriptionDowngrade", downgrade);
