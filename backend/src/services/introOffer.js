@@ -116,7 +116,7 @@ export async function startIntroCheckout({ role, accountId, merchant, accepted, 
       role, account: accountId, status: { $in: checkoutStates },
     }).select("+checkoutUrl").session(session).lean();
     if (previous) {
-      if (introProvider(previous) === provider && hasCurrentIntroConsent(previous.consent, role) && previous.consent.renewalPlan === renewalPlan &&
+      if (introProvider(previous) === provider && hasCurrentIntroConsent(previous.consent, role) && previous.consent.version === terms.version && previous.consent.renewalPlan === renewalPlan &&
           previous.status === "ready" && previous.returnState !== "pending" && isIntroCheckoutUrl(provider, previous.checkoutUrl) &&
           await Payment.exists({ _id: previous.payment, activationGeneration: state.generation,
             status: { $in: ["pending", "failed"] } }).session(session) &&
@@ -140,6 +140,9 @@ export async function startIntroCheckout({ role, accountId, merchant, accepted, 
     await IntroOfferAttempt.create([{
       _id: txRef, role, provider, account: accountId, payment: payment._id, status: "initializing",
       ...(nativeProduct && { bachsTrialProductId: nativeProduct }),
+      ...(employerProduct && merchant.employerFeeProductId && {
+        bachsIntroFeeProductId: merchant.employerFeeProductId, bachsCheckoutEmail: account.email,
+      }),
       signup: signup === true, consent: { ...terms, acceptedAt: now },
     }], { session });
     await SubscriptionLifecycle.updateOne({ _id: state._id }, {
@@ -183,12 +186,12 @@ export async function startIntroCheckout({ role, accountId, merchant, accepted, 
   const status = ready ? "ready" : result?.state === "rejected" ? "rejected" : "unconfirmed";
   const saved = await withSubscriptionLifecycleTransaction(role, accountId, async ({ Payment, session, state }) => {
     const attempt = await IntroOfferAttempt.findOneAndUpdate({ _id: reservation.txRef, status: "initializing" }, {
-      $set: { status, ...(ready ? { checkoutUrl: result.checkoutUrl,
-        ...(result.providerCheckoutId && { providerCheckoutId: result.providerCheckoutId }),
-        ...(result.checkoutQuote && { checkoutQuote: result.checkoutQuote }) } : {}) },
+      $set: { status, ...(result?.providerCheckoutId && { providerCheckoutId: result.providerCheckoutId }),
+        ...(ready && { checkoutUrl: result.checkoutUrl,
+          ...(result.checkoutQuote && { checkoutQuote: result.checkoutQuote }) }) },
     }, { session });
     if (!attempt) return false;
-    if (ready && result.providerCheckoutId) {
+    if (result?.providerCheckoutId) {
       await Payment.updateOne({ _id: attempt.payment, provider }, {
         $set: { providerCheckoutId: result.providerCheckoutId },
       }, { session });
@@ -353,7 +356,21 @@ export async function reconcileBachsIntroCheckout({ txRef, checkoutId, merchant,
   if (attempt.providerCheckoutId && checkoutId && attempt.providerCheckoutId !== checkoutId) return { state: "mismatch" };
   merchant = introMerchantFor(merchant, "bachs");
   if (!attempt.providerCheckoutId || typeof merchant?.checkout?.verify !== "function") return { state: "pending" };
-  const transaction = await merchant.checkout.verify({ attempt, savedEvidence });
+  const transaction = await merchant.checkout.verify({
+    attempt, savedEvidence,
+    async bindCustomer(providerCustomerId) {
+      try {
+        const result = await IntroOfferAttempt.updateOne({
+          _id: attempt._id, provider: "bachs", providerCheckoutId: attempt.providerCheckoutId,
+          status: { $in: checkoutStates }, providerCustomerId: { $in: [null, providerCustomerId] },
+        }, { $set: { providerCustomerId } });
+        return result.matchedCount === 1;
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        return false;
+      }
+    },
+  });
   if (!transaction) return { state: "pending" };
   if (transaction.status === "awaiting_evidence") {
     await IntroOfferAttempt.updateOne({ _id: txRef, status: { $in: checkoutStates } },

@@ -5,6 +5,8 @@ const attempt = new mongoose.Schema({
   provider: { type: String, enum: ["flutterwave", "bachs"], default: "flutterwave" },
   providerCheckoutId: String,
   bachsTrialProductId: String,
+  bachsIntroFeeProductId: String,
+  bachsCheckoutEmail: String,
   checkoutQuote: new mongoose.Schema({ currency: String, baseMinor: Number, feeMinor: Number, totalMinor: Number }, { _id: false }),
   providerCustomerId: String,
   agreement: { type: new mongoose.Schema({ customerId: String, paymentMethodId: String }, { _id: false }), select: false },

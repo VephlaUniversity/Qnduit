@@ -10,9 +10,12 @@ subscriptions.
   or the merchant capability is disabled. Talent receives `terms` for
   two free days of Public Listing, followed by USD 1.99 monthly. Employer
   receives `renewalOptions` for Bronze, Silver and Platinum. All Employer
-  options cost USD 0.99 upfront for 48 hours of Platinum. The first
-  successful renewal activates the selected tier at the catalogue price
-  disclosed in its option.
+  options for new Bachs checkouts use a USD 1.00 base price plus any
+  Bachs-quoted buyer processing fee for 48 hours of Platinum. The first
+  verified paid renewal activates the selected tier at its catalogue
+  price (Bronze USD 6.99, Silver USD 8.99, Platinum USD 12.99 monthly).
+  Historical USD 0.99 attempts retain the terms and verification path
+  recorded when they were created.
 - `POST /api/payments/intro-checkout` accepts `accepted: true`, the
   displayed `termsVersion`, the chosen `renewalPlan` (required for
   Employer, defaults to `public` for Talent), and optional `signup: true`.
@@ -51,8 +54,18 @@ selector and the new-checkout switches.
   The worker verifies each charge by its original transaction reference.
   [Tokenization](https://developer.flutterwave.com/docs/recurring-payments/card-tokenization)
   and [verification](https://developer.flutterwave.com/docs/transaction-verification).
-- **Bachs** uses save-card checkout in setup mode for Talent and a one-time
-  USD card checkout for Employer. The callback and signed
+- **Bachs** uses the native mixed-cart checkout for new Employer Intro.
+  The first product is the USD 1.00 one-time item and the second is the
+  selected USD monthly product with a two-day trial. The adapter saves
+  the checkout-specific hosted USD card quote and verifies the original
+  payment and both product lines on return. A fee is accepted only when
+  the verified processing breakdown and gross paid amount match that
+  quote. The linked subscription must match the selected product, USD
+  monthly amount, customer and checkout, and its trial-end date must
+  match the first bill date. A customer email in the payment payload
+  cannot replace checkout and subscription links or signed saved-card
+  evidence. The legacy adapter remains available to reconcile existing
+  USD 0.99 attempts under their original references. The callback and signed
   `checkout.completed` webhook verify the original checkout against the
   API. Employer additionally requires a matched paid receipt. The adapter
   requires a signed `payment_method.saved` event for the dedicated Bachs
@@ -81,9 +94,11 @@ opens a 12-hour retry window, with at most one retry at six hours for a
 provider-classified retryable decline. A revised Employer's temporary
 Platinum access ends at 48 hours even while the retry window is open. A
 successful retry activates the selected tier. Talent and subsequent paid
-Employer periods retain the existing deadline-based access grace. Bachs
-Intro uses saved-card charges on QNDUIT's schedule. Regular Bachs
-subscriptions retain the provider's native billing and retry schedule.
+Employer periods retain the existing deadline-based access grace for the
+legacy worker. Native Bachs Intro and regular subscriptions use the
+provider's billing schedule. Native Employer Intro is excluded from the
+QNDUIT charge worker. Verified paid invoices control the move to the
+selected paid tier.
 
 Old hosted links cannot be resumed as revised offers. Verified collections
 from old unredeemed attempts are retained for reconciliation under the
@@ -149,6 +164,22 @@ Cross-provider card identity remains unverified.
 
 ### Deployment boundaries
 
+The Bachs Employer adapter requires four separate Bachs catalog products.
+
+| Backend setting | Product |
+| --- | --- |
+| `BACHS_INTRO_EMPLOYER_FEE_PRODUCT_ID` | One-time USD 1.00 base item |
+| `BACHS_INTRO_EMPLOYER_BRONZE_PRODUCT_ID` | USD 6.99 monthly, two-day trial |
+| `BACHS_INTRO_EMPLOYER_SILVER_PRODUCT_ID` | USD 8.99 monthly, two-day trial |
+| `BACHS_INTRO_EMPLOYER_PLATINUM_PRODUCT_ID` | USD 12.99 monthly, two-day trial |
+
+Use Sandbox products for local tests and leave production Intro switches
+off. The hosted quote route was verified in Sandbox. Confirm its production
+contract and stable signed card identity with Bachs before rollout. A
+missed, ambiguous or mismatched quote, receipt or subscription stays
+unverified under its original reference. This change does not select an
+operational reconciliation approach.
+
 The checked-in template selects Bachs for regular checkout and keeps
 the Intro switches off. Retain the configured provider credentials and
 webhook endpoints for existing subscriptions when switching the default
@@ -161,5 +192,5 @@ The local provider switch regressions use simulated provider HTTP
 responses and synthetic signed events. They exercise account-level
 payment guards, callback and event correlation, renewal ownership and
 replay. Test Mode checkouts and the separate Bachs Sandbox invoice are
-provider-observed evidence. The preview adapters, disposable fixture
-identities, and local credentials are outside the repository.
+provider-observed evidence. Disposable fixture identities, local test harnesses, and credentials are
+outside the repository.

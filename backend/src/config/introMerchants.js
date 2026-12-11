@@ -60,12 +60,19 @@ export function configuredIntroMerchants(env = process.env) {
   const merchants = {};
   if (env.BACHS_API_KEY && env.BACHS_WEBHOOK_SECRET) {
     const settings = options("BACHS");
+    const feeProductId = env.BACHS_INTRO_EMPLOYER_FEE_PRODUCT_ID?.trim();
+    const nativeEmployerProducts = Object.fromEntries(["bronze", "silver", "platinum"]
+      .map(plan => [plan, env[`BACHS_INTRO_EMPLOYER_${plan.toUpperCase()}_PRODUCT_ID`]?.trim()])
+      .filter(([, id]) => id && id !== feeProductId));
+    const employerReady = Boolean(feeProductId) && Object.keys(nativeEmployerProducts).length === 3 &&
+      new Set(Object.values(nativeEmployerProducts)).size === 3;
     merchants.bachs = {
       ...createBachsIntroMerchant({
         ...settings, verifyAgreement: verifyBachsAgreement,
+        ...(employerReady && { nativeEmployerProducts, employerFeeProductId: feeProductId }),
         nativeTalentProductId: env.BACHS_API_KEY.trim().startsWith("sk_sandbox_") ? env.BACHS_SANDBOX_TALENT_TRIAL_PRODUCT_ID?.trim() : undefined,
       }),
-      checkoutEnabled: settings.checkoutEnabled,
+      checkoutEnabled: role => settings.checkoutEnabled(role) && (role !== "employer" || employerReady),
     };
   }
   if (env.FLW_SECRET_KEY && env.FLW_SECRET_HASH) {
