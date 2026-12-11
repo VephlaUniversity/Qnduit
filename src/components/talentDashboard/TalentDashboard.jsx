@@ -24,7 +24,8 @@ import {
   Inbox,
   BarChart3,
   BriefcaseBusiness,
-  Award
+  Award,
+  Sparkles
 } from "lucide-react";
 import Meeting from "./TalentMeeting";
 import ChangePassword from "../employerDashboard/ChangePassword";
@@ -52,7 +53,7 @@ import TalentEnquiries from "./TalentEnquiries";
 import TalentPortfolioVersions from "./TalentPortfolioVersions";
 import TalentPortfolioCredibility from "./TalentPortfolioCredibility";
 import PublicTalentTestimonialRequest from "../profiles/PublicTalentTestimonialRequest";
-
+import TalentCvRewrite from "./TalentCvRewrite";
 
 const menuItems = [
   {
@@ -102,6 +103,11 @@ const menuItems = [
         icon: FileText,
         label: "Resumes",
         path: "/talent-dashboard/resumes",
+      },
+      {
+        icon: Sparkles,
+        label: "AI CV Rewrite",
+        path: "/talent-dashboard/cv-rewrite",
       },
       {
         icon: Globe,
@@ -246,6 +252,10 @@ export const TalentDashboard = () => {
         <Route
           path="/testimonial-request/:username/:token"
           element={<PublicTalentTestimonialRequest />}
+        />
+        <Route
+          path="cv-rewrite"
+          element={<TalentCvRewrite />}
         />
       </Routes>
     </DashboardLayout>

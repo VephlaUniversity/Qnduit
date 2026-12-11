@@ -766,7 +766,7 @@ export default function CvRewriteSection({ owner }) {
 
   if (accessDenied) {
     return (
-      <section className="mt-8 rounded-xl border border-white/10 bg-[#1A1A1E] p-6">
+      <section className="rounded-xl border border-white/10 bg-[#1A1A1E] p-6">
         <div className="flex items-center gap-3">
           <Sparkles className="h-6 w-6 text-blue-400" />
           <h2 className="text-xl font-semibold text-white">
@@ -790,7 +790,7 @@ export default function CvRewriteSection({ owner }) {
   }
 
   return (
-    <section className="mt-8 space-y-6">
+    <section className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">

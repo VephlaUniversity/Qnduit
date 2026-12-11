@@ -20,6 +20,7 @@ import {
   Eye,
   Download,
   Trash2,
+  Sparkles
 } from "lucide-react";
 import { useToast } from "../hooks/useToast";
 import { useNavigate } from "react-router-dom";
@@ -30,7 +31,6 @@ import { cvExtension, nameWithExtension } from "../utils/cvFile";
 import PortfolioItemFields from "./portfolio/projects/PortfolioItemFields";
 import TalentPortfolioProjects from "./portfolio/projects/TalentPortfolioProjects";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
-import CvRewriteSection from "../CvRewriteSection";
 let localId = 0;
 const nextId = () => `local-${Date.now()}-${localId++}`;
 
@@ -211,8 +211,6 @@ const TalentResumeEditor = ({ extractionOwner }) => {
   const [skills, setSkills] = useState([]);
   const sectionImports = useRef({ education: imports.current, experience: new Map(), skills: new Map() });
   const currentSections = useRef({}); currentSections.current = { education, experience, skills };
-
-  const [cvRewriteOpen, setCvRewriteOpen] = useState(false);
 
   const [expandedEducation, setExpandedEducation] = useState(new Set());
   const [expandedExperience, setExpandedExperience] = useState(new Set());
@@ -647,18 +645,16 @@ const TalentResumeEditor = ({ extractionOwner }) => {
       </Dialog>
       <div className="bg-[#1A1A1E] rounded-lg border border-white/5 p-6 md:p-8 max-w-5xl space-y-8">
 
-      {/* AI CV Rewrite */}
+      {/* AI CV Rewrite Redirect */}
       <section className="rounded-xl border border-white/10 bg-[#0E0E10] overflow-hidden">
         <button
           type="button"
-          onClick={() => setCvRewriteOpen(previous => !previous)}
-          aria-expanded={cvRewriteOpen}
-          aria-controls="cv-rewrite-panel"
+          onClick={() => navigate("/talent-dashboard/cv-rewrite")}
           className="flex w-full items-center justify-between gap-4 p-4 text-left hover:bg-white/5 transition-colors"
         >
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-blue-600/15">
-              <FileText className="h-5 w-5 text-blue-400" />
+              <Sparkles className="h-5 w-5 text-blue-400" />
             </div>
 
             <div className="min-w-0">
@@ -671,21 +667,10 @@ const TalentResumeEditor = ({ extractionOwner }) => {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 text-sm text-blue-400">
-            {cvRewriteOpen ? "Collapse" : "Open"}
-            {cvRewriteOpen
-              ? <ChevronUp className="h-5 w-5" />
-              : <ChevronDown className="h-5 w-5" />}
-          </div>
+          <span className="shrink-0 text-sm font-medium text-blue-400">
+            Open page →
+          </span>
         </button>
-
-        <div
-          id="cv-rewrite-panel"
-          hidden={!cvRewriteOpen}
-          className="border-t border-white/10 p-4 md:p-5"
-        >
-          <CvRewriteSection owner={extractionOwner} />
-        </div>
       </section>
 
       <fieldset disabled={saving || awaitingReceipt} className="min-w-0 space-y-8">
