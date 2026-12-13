@@ -8,7 +8,11 @@ export function publicCvAsset(value) {
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.hostname !== "res.cloudinary.com" || url.port || url.username || url.password || url.search || url.hash) return null;
-    if (!/^\/[^/]+\/raw\/upload\/(?:v\d+\/)?qnduit\/(?:resumes\/cv|talent-resumes)\/.+\.(pdf|docx?)$/i.test(url.pathname)) return null;
+    if (
+      !/^\/[^/]+\/raw\/upload\/(?:v\d+\/)?qnduit\/(?:resumes\/cv|talent-resumes|applications\/cv)\/.+\.(pdf|docx?)$/i.test(url.pathname)
+    ) {
+      return null;
+    }
     return { url: url.href, format: /\.pdf$/i.test(url.pathname) ? "PDF" : /\.docx$/i.test(url.pathname) ? "DOCX" : "DOC" };
   } catch { return null; }
 }

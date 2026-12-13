@@ -767,16 +767,12 @@ export const getApplicationCvOptions = async (req, res) => {
     const masterAsset = publicCvAsset(masterCv?.url);
 
     if (masterCv?._id && masterAsset?.url) {
-      const format = String(masterCv.type || "").toUpperCase();
-
       cvOptions.push({
         type: "master",
         fileId: String(masterCv._id),
         label: "Master CV",
         fileName: masterCv.name || "Master CV",
-        format: format === "DOCX" || format === "DOC"
-          ? format
-          : "PDF",
+        format: masterAsset.format,
       });
     }
 
