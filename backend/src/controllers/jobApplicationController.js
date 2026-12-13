@@ -16,77 +16,197 @@ import { publicImageUrl } from "../utils/publicTalentProfile.js";
 import { selectActiveSavedCv, activeSavedCv } from "../services/activeTalentCv.js";
 import { publicCvAsset } from "../services/publicTalentCv.js";
 import { resolveSubscriptionStatus } from "../services/subscriptionStatus.js";
+import CvRewrite from "../models/CvRewrite.js";
+import {
+  createApplicationSubmission,
+  cleanupApplicationCvUpload,
+} from "../services/applicationSubmission.js";
 
 // Apply for job
 export const applyForJob = async (req, res, next) => {
-  if (req.jobSource === "admin") return applyForAdminJob(req, res, next);
+  if (req.jobSource === "admin") {
+    return applyForAdminJob(req, res, next);
+  }
+
   let session;
-  const rejection = (status, message, code) => Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
+  let submission;
+
+  const rejection = (status, message, code) =>
+    Object.assign(new Error(message), {
+      status,
+      ...(code ? { code } : {}),
+    });
+
   try {
     const applicantId = req.user._id;
     const { jobId } = req.body;
 
-    if (typeof jobId !== "string" || !/^[a-f\d]{24}$/i.test(jobId)) {
-      return res.status(400).json({ success: false, message: "Invalid job ID." });
+    if (
+      typeof jobId !== "string" ||
+      !/^[a-f\d]{24}$/i.test(jobId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid job ID.",
+      });
     }
 
+    const initialJob = await Job.findById(jobId).lean();
+
+    if (
+      !initialJob ||
+      initialJob.isDeleted ||
+      initialJob.status !== "published"
+    ) {
+      return res.status(404).json({
+        success: false,
+        message: "Job not found or no longer available",
+      });
+    }
+
+    if (
+      initialJob.deadlineDate &&
+      jobDateKey(initialJob.deadlineDate) < lagosDateKey()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "The application deadline for this job has passed",
+      });
+    }
+
+    if (!usesInternalApplications(initialJob)) {
+      return res.status(400).json({
+        success: false,
+        code: "JOB_APPLICATION_EXTERNAL",
+        message: "This job does not accept QNDUIT applications. Use its application link.",
+      });
+    }
+
+    if (await JobApplication.exists({ jobId, applicantId })) {
+      return res.status(400).json({
+        success: false,
+        message: "You already applied for this job",
+      });
+    }
+
+    submission = await createApplicationSubmission({
+      talentId: applicantId,
+      body: req.body,
+    });
+
     session = await mongoose.startSession();
+
     let application;
+
     await session.withTransaction(async () => {
-      // Every retry rechecks the current job and duplicate state in its snapshot.
       const job = await Job.findById(jobId).session(session);
+
       if (!job || job.isDeleted || job.status !== "published") {
         throw rejection(404, "Job not found or no longer available");
       }
-      if (job.deadlineDate && jobDateKey(job.deadlineDate) < lagosDateKey()) {
+
+      if (
+        job.deadlineDate &&
+        jobDateKey(job.deadlineDate) < lagosDateKey()
+      ) {
         throw rejection(400, "The application deadline for this job has passed");
       }
+
       if (!usesInternalApplications(job)) {
-        throw rejection(400, "This job does not accept QNDUIT applications. Use its application link.", "JOB_APPLICATION_EXTERNAL");
+        throw rejection(
+          400,
+          "This job does not accept QNDUIT applications. Use its application link.",
+          "JOB_APPLICATION_EXTERNAL"
+        );
       }
-      if (await JobApplication.findOne({ jobId, applicantId }).session(session)) {
+
+      if (
+        await JobApplication.findOne({
+          jobId,
+          applicantId,
+        }).session(session)
+      ) {
         throw rejection(400, "You already applied for this job");
       }
 
-      // The job write conflicts with method/availability edits, forcing a retry
-      // or rejection. Keep the saved deadline and legacy missing-field behavior.
-      const accepted = await Job.findOneAndUpdate({
-        _id: jobId,
-        status: "published",
-        isDeleted: { $ne: true },
-        deadlineDate: job.deadlineDate ?? null,
-        $and: [internalApplicationFilter()],
-      }, { $inc: { applicantsCount: 1 } }, { new: true, session });
-      if (!accepted) throw rejection(404, "Job not found or no longer available");
+      const accepted = await Job.findOneAndUpdate(
+        {
+          _id: jobId,
+          status: "published",
+          isDeleted: { $ne: true },
+          deadlineDate: job.deadlineDate ?? null,
+          $and: [internalApplicationFilter()],
+        },
+        { $inc: { applicantsCount: 1 } },
+        { new: true, session }
+      );
 
-      // Pure intent construction and database writes only. Delivery remains in
-      // the existing reconciler, which cannot see this intent before commit.
+      if (!accepted) {
+        throw rejection(404, "Job not found or no longer available");
+      }
+
       const intent = req.user.role === "talent"
-        ? applicationEvent("application", { employerId: job.employer })
+        ? applicationEvent("application", {
+            employerId: job.employer,
+          })
         : null;
-      [application] = await JobApplication.create([{
-        jobId,
-        applicantId,
-        employerId: job.employer,
-        ...(intent ? {
-          notificationOutbox: [intent],
-          notificationNextAttemptAt: intent.occurredAt,
-        } : {}),
-      }], { session });
-    }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary" });
 
-    res.status(201).json({
+      [application] = await JobApplication.create(
+        [{
+          jobId,
+          applicantId,
+          employerId: job.employer,
+
+          coverLetter: submission.coverLetter,
+          applicantSnapshot: submission.applicantSnapshot,
+
+          ...(submission.resumeSnapshot
+            ? { resumeSnapshot: submission.resumeSnapshot }
+            : {}),
+
+          ...(intent
+            ? {
+                notificationOutbox: [intent],
+                notificationNextAttemptAt: intent.occurredAt,
+              }
+            : {}),
+        }],
+        { session }
+      );
+    }, {
+      readConcern: { level: "snapshot" },
+      writeConcern: { w: "majority" },
+      readPreference: "primary",
+    });
+
+    return res.status(201).json({
       success: true,
       message: "Application submitted successfully",
       application,
     });
   } catch (error) {
+    if (
+      submission?.resumeSnapshot &&
+      !error.hasErrorLabel?.("UnknownTransactionCommitResult")
+    ) {
+      await cleanupApplicationCvUpload(submission.resumeSnapshot);
+    }
+
     if (error.code === 11000) {
-      return res.status(400).json({ success: false, message: "You already applied for this job" });
+      return res.status(400).json({
+        success: false,
+        message: "You already applied for this job",
+      });
     }
+
     if (error.status) {
-      return res.status(error.status).json({ success: false, message: error.message, ...(error.code ? { code: error.code } : {}) });
+      return res.status(error.status).json({
+        success: false,
+        message: error.message,
+        ...(error.code ? { code: error.code } : {}),
+      });
     }
+
     next(error);
   } finally {
     await session?.endSession().catch(() => {});
@@ -172,12 +292,37 @@ export const getJobApplications = async (req, res) => {
     })
       .populate("applicantId", "name fullName firstName lastName avatar email")
       .sort({ createdAt: -1 });
-    const current = await Promise.all(applications.map(async application => {
-      const file = application.applicantId?._id ? await activeSavedCv(application.applicantId._id) : null;
-      const url = publicCvAsset(file?.url)?.url || "";
-      return { ...application.toObject(), resumeUrl: url, resumeSource: url ? "talent" : null,
-        resumeDownloadPath: url ? `/api/applications/${application._id}/cv` : null };
-    }));
+    const current = await Promise.all(
+      applications.map(async (application) => {
+        const hasSnapshot = Boolean(application.resumeSnapshot);
+        let url = "";
+
+        if (hasSnapshot) {
+          url = publicCvAsset(application.resumeSnapshot.url)?.url || "";
+        } else {
+          const file = application.applicantId?._id
+            ? await activeSavedCv(application.applicantId._id)
+            : null;
+
+          url = publicCvAsset(file?.url)?.url || "";
+        }
+
+        const resumeSource = url
+          ? hasSnapshot
+            ? "application"
+            : "talent"
+          : null;
+
+        return {
+          ...application.toObject(),
+          resumeUrl: url,
+          resumeSource,
+          resumeDownloadPath: url
+            ? `/api/applications/${application._id}/cv`
+            : null,
+        };
+      }),
+    );
     res.json({ success: true, applications: current });
   } catch {
     res.status(500).json({
@@ -368,42 +513,67 @@ export const getEmployerApplications = async (req, res) => {
       return publicCvAsset(cv?.url)?.url || "";
     };
 
-    const formatted = applications.map((app) => ({
-      id: app._id,
-      status: app.status || "Pending",
-      date: app.createdAt, // Preserve the legacy field for existing consumers.
-      appliedAt: app.appliedAt ?? app.createdAt,
-      createdAt: app.createdAt,
-      resumeUrl: talentResumeUrl(app),
-      resumeSource: talentResumeUrl(app) ? "talent" : null,
-      resumeDownloadPath: talentResumeUrl(app) ? `/api/applications/${app._id}/cv` : null,
+    const applicationResume = (app) => {
+      if (app.resumeSnapshot) {
+        const url = publicCvAsset(app.resumeSnapshot.url)?.url || "";
 
-      applicant: {
-        id: app.applicantId?._id,
-        name:
-          app.applicantId?.fullName?.trim() ||
-          [app.applicantId?.firstName, app.applicantId?.lastName]
-            .filter((value) => typeof value === "string" && value.trim())
-            .map((value) => value.trim())
-            .join(" ") ||
-          "Unknown",
-        email: app.applicantId?.email,
-        phone: app.applicantId?.phone,
-        location: talentLocation(app.applicantId),
-        jobTitle: app.applicantId?.jobTitle,
-        experience: app.applicantId?.experienceTime,
-        avatar:
-          typeof app.applicantId?.avatar === "string"
-            ? app.applicantId.avatar
-            : app.applicantId?.avatar?.url,
-        resume: talentResumeUrl(app) || undefined,
-      },
+        return {
+          url,
+          source: url ? "application" : null,
+        };
+      }
 
-      job: {
-        id: app.jobId?._id,
-        title: app.jobId?.jobTitle,
-      },
-    }));
+      const url = talentResumeUrl(app);
+
+      return {
+        url,
+        source: url ? "talent" : null,
+      };
+    };
+
+    const formatted = applications.map((app) => {
+      const resume = applicationResume(app);
+
+      return {
+        id: app._id,
+        status: app.status || "Pending",
+        date: app.createdAt,
+        appliedAt: app.appliedAt ?? app.createdAt,
+        createdAt: app.createdAt,
+
+        resumeUrl: resume.url,
+        resumeSource: resume.source,
+        resumeDownloadPath: resume.url
+          ? `/api/applications/${app._id}/cv`
+          : null,
+
+        applicant: {
+          id: app.applicantId?._id,
+          name:
+            app.applicantId?.fullName?.trim() ||
+            [app.applicantId?.firstName, app.applicantId?.lastName]
+              .filter((value) => typeof value === "string" && value.trim())
+              .map((value) => value.trim())
+              .join(" ") ||
+            "Unknown",
+          email: app.applicantId?.email,
+          phone: app.applicantId?.phone,
+          location: talentLocation(app.applicantId),
+          jobTitle: app.applicantId?.jobTitle,
+          experience: app.applicantId?.experienceTime,
+          avatar:
+            typeof app.applicantId?.avatar === "string"
+              ? app.applicantId.avatar
+              : app.applicantId?.avatar?.url,
+          resume: resume.url || undefined,
+        },
+
+        job: {
+          id: app.jobId?._id,
+          title: app.jobId?.jobTitle,
+        },
+      };
+    });
 
     res.status(200).json({
       success: true,
@@ -550,5 +720,104 @@ export const archiveApplication = async (req, res) => {
     res
       .status(500)
       .json({ message: "Unable to archive application. Please try again." });
+  }
+};
+
+// Get CV options and applicant details for the job application form.
+export const getApplicationCvOptions = async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+
+  try {
+    const talentId = req.user._id;
+
+    const [talent, resumeDocs, rewrites] = await Promise.all([
+      Talent.findById(talentId)
+        .select("fullName firstName lastName email phone resume")
+        .lean(),
+
+      Resume.find({ talent: talentId })
+        .select("talent cvFiles")
+        .lean(),
+
+      CvRewrite.find({ talent: talentId })
+        .select(
+          "_id sourceCv.fileName sourceCv.format job.title job.company revision createdAt updatedAt"
+        )
+        .sort({ createdAt: -1, _id: -1 })
+        .lean(),
+    ]);
+
+    if (!talent) {
+      return res.status(404).json({
+        success: false,
+        message: "Talent account not found.",
+      });
+    }
+
+    const name =
+      talent.fullName?.trim() ||
+      [talent.firstName, talent.lastName]
+        .filter(value => typeof value === "string" && value.trim())
+        .map(value => value.trim())
+        .join(" ");
+
+    const cvOptions = [];
+
+    const masterCv = selectActiveSavedCv(resumeDocs, talent.resume);
+    const masterAsset = publicCvAsset(masterCv?.url);
+
+    if (masterCv?._id && masterAsset?.url) {
+      const format = String(masterCv.type || "").toUpperCase();
+
+      cvOptions.push({
+        type: "master",
+        fileId: String(masterCv._id),
+        label: "Master CV",
+        fileName: masterCv.name || "Master CV",
+        format: format === "DOCX" || format === "DOC"
+          ? format
+          : "PDF",
+      });
+    }
+
+    for (const rewrite of rewrites) {
+      const title = rewrite.job?.title?.trim();
+      const company = rewrite.job?.company?.trim();
+
+      cvOptions.push({
+        type: "tailored",
+        rewriteId: String(rewrite._id),
+        revision: rewrite.revision,
+        label: [
+          title || "Tailored CV",
+          company,
+        ].filter(Boolean).join(" at "),
+        fileName: rewrite.sourceCv?.fileName || "Tailored CV",
+        format: "PDF",
+        job: {
+          title: title || "",
+          company: company || "",
+        },
+        createdAt: rewrite.createdAt,
+        updatedAt: rewrite.updatedAt,
+      });
+    }
+
+    return res.json({
+      success: true,
+      applicant: {
+        name: name || "Talent",
+        email: talent.email || "",
+        phone: talent.phone || "",
+      },
+      cvOptions,
+    });
+  } catch (error) {
+    console.error("Get application CV options error:", error);
+
+    return res.status(503).json({
+      success: false,
+      message: "Unable to load your application details. Please try again.",
+    });
   }
 };

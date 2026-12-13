@@ -1,4 +1,8 @@
 import mongoose from "mongoose";
+import {
+  applicantSnapshotSchema,
+  applicationResumeSnapshotSchema,
+} from "./ApplicationSnapshots.js";
 
 const jobApplicationSchema = new mongoose.Schema(
   {
@@ -27,6 +31,16 @@ const jobApplicationSchema = new mongoose.Schema(
       type: String,
       enum: ["pending", "reviewed", "shortlisted", "rejected", "hired"],
       default: "pending",
+    },
+
+    applicantSnapshot: {
+      type: applicantSnapshotSchema,
+      default: undefined,
+    },
+
+    resumeSnapshot: {
+      type: applicationResumeSnapshotSchema,
+      default: undefined,
     },
 
     coverLetter: {

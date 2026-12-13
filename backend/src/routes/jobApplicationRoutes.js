@@ -6,6 +6,7 @@ import {
   applyForJob,
   getMyApplications,
   getJobApplications,
+  getApplicationCvOptions,
   getEmployerApplications,
   getApplicationCv,
   updateApplicationStatus,
@@ -19,6 +20,12 @@ import { getApplicationActivityFeed } from "../controllers/applicationActivityFe
 const router = express.Router();
 // Feed source=all is a filter, separate from the legacy job locator middleware.
 router.get("/activity-feed", protect, authorize("talent"), getApplicationActivityFeed);
+router.get(
+  "/cv-options",
+  protect,
+  authorize("talent"),
+  getApplicationCvOptions
+);
 router.use(requireJobSource);
 router.post("/:applicationId/cv-download-events", requireEmployerJobSource, protect, authorize("employer"), recordEmployerCvDownload);
 router.get("/:applicationId/cv", requireEmployerJobSource, protect, authorize("employer"), getApplicationCv);

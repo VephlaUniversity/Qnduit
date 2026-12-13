@@ -34,6 +34,11 @@ import {
 import { useAuth } from "../hooks/useAuth";
 import JobDescriptionText from "../utils/JobDescriptionText";
 
+const applicationCvOptionKey = (option) =>
+  option.type === "master"
+    ? `master:${option.fileId}`
+    : `tailored:${option.rewriteId}:${option.revision}`;
+
 const followError = (error) => {
   const status = error.response?.status;
   if (status === 401) return "Your session has expired. Please sign in again.";
@@ -182,7 +187,16 @@ export const TalentJobDetails = () => {
   const [applying, setApplying] = useState(false);
   const [applied, setApplied] = useState(false);
   const [savingFavorite, setSavingFavorite] = useState(false);
-
+  const [applicationFormOpen, setApplicationFormOpen] = useState(false);
+  const [applicationApplicant, setApplicationApplicant] = useState({
+    name: "",
+    email: "",
+    phone: "",
+  });
+  const [applicationCvOptions, setApplicationCvOptions] = useState([]);
+  const [selectedApplicationCvKey, setSelectedApplicationCvKey] = useState("");
+  const [coverLetter, setCoverLetter] = useState("");
+  const [applicationFormError, setApplicationFormError] = useState("");
   useEffect(() => {
     let active = true;
     setJob(null);
@@ -330,8 +344,16 @@ export const TalentJobDetails = () => {
     : "";
 
   const handleApply = async () => {
-    if (jobApplicationAction(job).kind !== "internal" || applying || applied) return;
-    const token = localStorage.getItem("token");
+    if (
+      jobApplicationAction(job).kind !== "internal" ||
+      applying ||
+      applied ||
+      applicationFormOpen
+    ) {
+      return;
+    }
+
+    const token = localStorage.getItem("token") || localStorage.getItem("authToken");
 
     if (!token) {
       toast.error("Please sign in to apply");
@@ -340,28 +362,53 @@ export const TalentJobDetails = () => {
     }
 
     setApplying(true);
+    setApplicationFormError("");
+
     try {
-      await axios.post(
-        `${API_BASE_URL}/api/applications/apply`,
-        { jobId: id, source },
-        { headers: { Authorization: `Bearer ${token}` } },
+      const { data } = await axios.get(
+        `${API_BASE_URL}/api/applications/cv-options`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
       );
-      setApplied(true);
-      toast.success("Application submitted successfully!");
+
+      if (
+        !data.success ||
+        !data.applicant ||
+        !Array.isArray(data.cvOptions)
+      ) {
+        throw new Error("Invalid application details response.");
+      }
+
+      setApplicationApplicant({
+        name: data.applicant.name || "",
+        email: data.applicant.email || "",
+        phone: data.applicant.phone || "",
+      });
+
+      setApplicationCvOptions(data.cvOptions);
+
+      // Prefer the Master CV as the initial selection.
+      const initialCv =
+        data.cvOptions.find((option) => option.type === "master") ||
+        data.cvOptions[0];
+
+      setSelectedApplicationCvKey(
+        initialCv ? applicationCvOptionKey(initialCv) : "",
+      );
+
+      setCoverLetter("");
+      setApplicationFormOpen(true);
     } catch (error) {
-      const message = error.response?.data?.message;
       if (error.response?.status === 401) {
         toast.error("Your session has expired. Please sign in again.");
-      } else if (/already applied/i.test(message || "")) {
-        setApplied(true);
-        toast.info("You have already applied for this job");
       } else if (error.response?.status === 403) {
-        toast.error("Only talent accounts can apply for jobs");
+        toast.error("Only talent accounts can apply for jobs.");
       } else {
         toast.error(
           friendlyError(
             error,
-            "We couldn't submit your application. Please try again.",
+            "We couldn't load your application details. Please try again.",
           ),
         );
       }
@@ -369,6 +416,101 @@ export const TalentJobDetails = () => {
       setApplying(false);
     }
   };
+
+const submitApplication = async (event) => {
+  event.preventDefault();
+
+  if (applying) return;
+
+  const token = localStorage.getItem("token") || localStorage.getItem("authToken");
+
+  if (!token) {
+    toast.error("Your session has expired. Please sign in again.");
+    navigate("/signin");
+    return;
+  }
+
+  const name = applicationApplicant.name.trim();
+  const email = applicationApplicant.email.trim();
+  const phone = applicationApplicant.phone.trim();
+
+  if (!name || !email) {
+    setApplicationFormError("Your name and email address are required.");
+    return;
+  }
+
+  const selectedCv = applicationCvOptions.find(
+    (option) =>
+      applicationCvOptionKey(option) === selectedApplicationCvKey,
+  );
+
+  if (applicationCvOptions.length > 0 && !selectedCv) {
+    setApplicationFormError("Please select a CV for your application.");
+    return;
+  }
+
+  const payload = {
+    jobId: id,
+    source,
+    applicant: {
+      name,
+      email,
+      phone,
+    },
+    coverLetter: coverLetter.trim(),
+  };
+
+  if (selectedCv?.type === "master") {
+    payload.cvSelection = {
+      type: "master",
+      fileId: selectedCv.fileId,
+    };
+  } else if (selectedCv?.type === "tailored") {
+    payload.cvSelection = {
+      type: "tailored",
+      rewriteId: selectedCv.rewriteId,
+      revision: selectedCv.revision,
+    };
+  }
+
+  setApplying(true);
+  setApplicationFormError("");
+
+  try {
+    await axios.post(
+      `${API_BASE_URL}/api/applications/apply`,
+      payload,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
+
+    setApplied(true);
+    setApplicationFormOpen(false);
+    toast.success("Application submitted successfully!");
+  } catch (error) {
+    const message = error.response?.data?.message;
+
+    if (error.response?.status === 401) {
+      toast.error("Your session has expired. Please sign in again.");
+    } else if (/already applied/i.test(message || "")) {
+      setApplied(true);
+      setApplicationFormOpen(false);
+      toast.info("You have already applied for this job.");
+    } else if (error.response?.status === 403) {
+      toast.error("Only talent accounts can apply for jobs.");
+    } else {
+      setApplicationFormError(
+        friendlyError(
+          error,
+          "We couldn't submit your application. Please try again.",
+        ),
+      );
+    }
+  } finally {
+    setApplying(false);
+  }
+};
 
   const handleShare = async () => {
     const result = await shareLink({
@@ -952,6 +1094,247 @@ export const TalentJobDetails = () => {
           </div>) }
         </div>
       </div>
+
+      {applicationFormOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="application-form-title"
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-white/10 bg-[#1A1A1E] p-5 sm:p-7 shadow-2xl"
+          >
+            <div className="mb-6 flex items-start justify-between gap-4">
+              <div>
+                <h2
+                  id="application-form-title"
+                  className="text-xl font-semibold text-white"
+                >
+                  Apply for {job.jobTitle}
+                </h2>
+                <p className="mt-2 text-sm text-gray-400">
+                  Review your details and select the CV you want to submit.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setApplicationFormOpen(false)}
+                disabled={applying}
+                aria-label="Close application form"
+                className="min-h-10 min-w-10 rounded-lg border border-white/10 text-gray-400 hover:bg-white/5 disabled:opacity-50"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={submitApplication} className="space-y-6">
+              {/* Applicant details */}
+              <section>
+                <h3 className="mb-4 text-base font-medium text-white">
+                  Applicant details
+                </h3>
+
+                <div className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="application-name"
+                      className="mb-2 block text-sm text-gray-300"
+                    >
+                      Full name *
+                    </label>
+                    <input
+                      id="application-name"
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={applicationApplicant.name}
+                      onChange={(event) =>
+                        setApplicationApplicant((previous) => ({
+                          ...previous,
+                          name: event.target.value,
+                        }))
+                      }
+                      className="min-h-11 w-full rounded-lg border border-white/10 bg-[#0E0E10] px-4 py-2 text-white outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="application-email"
+                      className="mb-2 block text-sm text-gray-300"
+                    >
+                      Email address *
+                    </label>
+                    <input
+                      id="application-email"
+                      type="email"
+                      required
+                      maxLength={254}
+                      value={applicationApplicant.email}
+                      onChange={(event) =>
+                        setApplicationApplicant((previous) => ({
+                          ...previous,
+                          email: event.target.value,
+                        }))
+                      }
+                      className="min-h-11 w-full rounded-lg border border-white/10 bg-[#0E0E10] px-4 py-2 text-white outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="application-phone"
+                      className="mb-2 block text-sm text-gray-300"
+                    >
+                      Phone number
+                    </label>
+                    <input
+                      id="application-phone"
+                      type="tel"
+                      maxLength={40}
+                      value={applicationApplicant.phone}
+                      onChange={(event) =>
+                        setApplicationApplicant((previous) => ({
+                          ...previous,
+                          phone: event.target.value,
+                        }))
+                      }
+                      className="min-h-11 w-full rounded-lg border border-white/10 bg-[#0E0E10] px-4 py-2 text-white outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+              </section>
+
+              {/* CV selection */}
+              <section>
+                <h3 className="mb-2 text-base font-medium text-white">
+                  Select your CV
+                </h3>
+
+                <p className="mb-4 text-sm text-gray-400">
+                  Choose the CV you want submitted for this application.
+                </p>
+
+                {applicationCvOptions.length > 0 ? (
+                  <div className="space-y-3">
+                    {applicationCvOptions.map((option) => {
+                      const optionKey = applicationCvOptionKey(option);
+                      const selected = selectedApplicationCvKey === optionKey;
+
+                      return (
+                        <label
+                          key={optionKey}
+                          className={`flex cursor-pointer items-start gap-3 rounded-lg border p-4 transition-colors ${
+                            selected
+                              ? "border-blue-500 bg-blue-500/10"
+                              : "border-white/10 bg-[#0E0E10] hover:border-white/20"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="application-cv"
+                            value={optionKey}
+                            checked={selected}
+                            onChange={() => setSelectedApplicationCvKey(optionKey)}
+                            className="mt-1 accent-blue-500"
+                          />
+
+                          <div className="min-w-0 flex-1">
+                            <p className="font-medium text-white">
+                              {option.label ||
+                                (option.type === "master"
+                                  ? "Master CV"
+                                  : "AI-tailored CV")}
+                            </p>
+
+                            <p className="mt-1 break-words text-sm text-gray-400">
+                              {option.fileName || "CV"} · {option.format || "PDF"}
+                            </p>
+
+                            {option.type === "tailored" && (
+                              <p className="mt-1 text-xs text-blue-400">
+                                AI-tailored CV · Revision {option.revision}
+                              </p>
+                            )}
+                          </div>
+
+                          {selected && (
+                            <span className="text-sm font-medium text-blue-400">
+                              Selected
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-white/10 bg-[#0E0E10] p-4">
+                    <p className="text-sm text-gray-400">
+                      You don't currently have a saved Master CV or AI-tailored CV.
+                      You can still submit your application without attaching a CV.
+                    </p>
+                  </div>
+                )}
+              </section>
+
+              {/* Optional cover letter */}
+              <section>
+                <label
+                  htmlFor="application-cover-letter"
+                  className="mb-2 block text-base font-medium text-white"
+                >
+                  Cover letter
+                  <span className="ml-2 text-sm font-normal text-gray-400">
+                    (Optional)
+                  </span>
+                </label>
+
+                <textarea
+                  id="application-cover-letter"
+                  rows={5}
+                  maxLength={5000}
+                  value={coverLetter}
+                  onChange={(event) => setCoverLetter(event.target.value)}
+                  placeholder="Introduce yourself and explain why you are suitable for this role..."
+                  className="w-full resize-y rounded-lg border border-white/10 bg-[#0E0E10] px-4 py-3 text-sm text-white outline-none focus:border-blue-500"
+                />
+
+                <p className="mt-1 text-right text-xs text-gray-500">
+                  {coverLetter.length}/5000
+                </p>
+              </section>
+
+              {applicationFormError && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-400"
+                >
+                  {applicationFormError}
+                </p>
+              )}
+
+              <div className="flex flex-col-reverse gap-3 border-t border-white/10 pt-5 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setApplicationFormOpen(false)}
+                  disabled={applying}
+                  className="min-h-11 rounded-lg border border-white/10 px-5 py-2 text-sm text-gray-300 hover:bg-white/5 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={applying}
+                  className="min-h-11 rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {applying ? "Submitting..." : "Submit application"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

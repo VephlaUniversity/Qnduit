@@ -216,6 +216,7 @@ All paths below start with `/api`. `Public` means no route-level login; individu
 | `GET`, `POST /admin/posted-jobs`; `GET`, `PATCH`, `DELETE /admin/posted-jobs/:source/:id`; `PATCH /admin/posted-jobs/:source/:id/status`, `/admin/posted-jobs/:source/:id/flag`                                          | A                                    | Separate Admin jobs; source identifies Admin job records                        |
 | `GET /admin/subscriptions/stats`, `/admin/subscriptions`, `/admin/subscriptions/:type/:id`; `GET`, `POST /admin/subscriptions/:role/:accountId/{invoice-email,cancel,downgrade}`                                         | A                                    | Subscription records, previews and actions                                      |
 
+For getting Talent CV options during job application to choose which to apply with: GET /api/applications/cv-options
 For authenticated Talent, `GET /talents/portfolio-appearance` and successful
 `PUT /talents/portfolio-appearance` return optional `title` and `description` in
 `portfolioAppearance`. Unset fields return `null`. PUT accepts either field
