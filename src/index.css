@@ -124,6 +124,9 @@ body {
   body {
     @apply bg-background text-foreground;
   }
+  :where(button:enabled, a[data-slot="button"][href]):where(:not([disabled], [aria-disabled="true"], [data-disabled], [inert])) {
+    cursor: pointer;
+  }
 }
 
 /* Thin, quiet scrollbar for panels, drawers, dropdowns and wide tables.

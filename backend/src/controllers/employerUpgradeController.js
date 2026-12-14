@@ -2,6 +2,8 @@ import jwt from "jsonwebtoken";
 import { Buffer } from "node:buffer";
 import process from "node:process";
 import Employer from "../models/Employer.js";
+import { flutterwaveLinkExpiry } from "../services/pendingPaymentGateway.js";
+import { isFlutterwaveHostedCheckoutUrl } from "../services/discountCheckoutGateway.js";
 import flutterwave from "../utils/flutterwave.js";
 import { EMPLOYER_PLANS } from "../config/employerPlans.js";
 import {
@@ -343,6 +345,7 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
 
     let checkoutUrl;
     let providerResponse;
+    const checkoutExpiresAt = flutterwaveLinkExpiry();
 
     try {
       providerResponse = await flutterwave.post("/payments", {
@@ -350,6 +353,8 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
         amount: price.amount,
         currency: price.currency,
         payment_plan: price.paymentPlanId,
+        payment_options: "card",
+        link_expiration: checkoutExpiresAt.toISOString(),
 
         redirect_url:
           `${process.env.BACKEND_URL}/api/payments/employer/payment/callback`,
@@ -381,7 +386,7 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
 
       const link = providerResponse.data?.data?.link;
 
-      if (typeof link !== "string" || !/^https?:\/\//i.test(link)) {
+      if (providerResponse.data?.status !== "success" || !isFlutterwaveHostedCheckoutUrl(link)) {
         throw new Error("Checkout URL unavailable");
       }
 
@@ -391,6 +396,7 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
         accountId,
         paymentId: result.payment._id,
         checkoutUrl,
+        checkoutExpiresAt,
       });
 
       if (!state.current) {

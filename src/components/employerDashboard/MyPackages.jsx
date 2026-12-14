@@ -1,3 +1,5 @@
+import PendingPaymentStatus from "../subscriptions/PendingPaymentStatus";
+import { usePendingPayment } from "../hooks/usePendingPayment";
 import { useIntroOwner, useSignupIntro } from "../hooks/useSignupIntro";
 import IntroBillingPrice from "../subscriptions/IntroBillingPrice";
 import { useEffect, useState } from "react";
@@ -12,6 +14,7 @@ export const MyPackages = () => {
   const { data, loading, error, refresh } = useEmployerSubscription();
   const owner = useIntroOwner("employer");
   const intro = useSignupIntro("employer", owner, true, { signup: false, refresh });
+  const pendingPayment = usePendingPayment(owner, refresh);
   const [cancellationRevision, setCancellationRevision] = useState(0);
   const refreshAfterCancellation = () => {
     refresh();
@@ -32,7 +35,8 @@ export const MyPackages = () => {
       <h1 className="text-2xl font-semibold text-white">My Packages</h1>
       <button type="button" onClick={refresh} disabled={loading} className="rounded border border-blue-500 px-4 py-2 text-blue-400 disabled:opacity-50">Refresh plan</button>
     </div>
-    {intro.notice && <p role="status" className="mb-5 text-sm text-gray-300">{intro.notice}</p>}
+    <PendingPaymentStatus payment={pendingPayment} />
+      {intro.notice && <p role="status" className="mb-5 text-sm text-gray-300">{intro.notice}</p>}
     {loading && <p role="status" className="mb-6 text-gray-400">{data ? "Refreshing your plan…" : "Loading your plan…"}</p>}
     {error && <div role="alert" className="mb-6 rounded border border-red-500/30 p-4 text-red-400"><p>{error}</p>{data && <p>Previously loaded plan details may be out of date.</p>}<button type="button" onClick={refresh} className="mt-2 underline">Try again</button></div>}
     {data && <section aria-label="Current subscription" className="mb-4 rounded-lg border border-white/10 bg-[#1A1A1E] p-4 sm:px-5 text-white">

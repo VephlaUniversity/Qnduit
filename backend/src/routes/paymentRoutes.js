@@ -26,6 +26,8 @@ import { releaseDiscount } from "../controllers/discountReleaseController.js";
 import { stopIntroRenewal } from "../services/introRenewal.js";
 import { getIntroOffer, getSignupIntroStatus, startIntroCheckout } from "../services/introOffer.js";
 
+import { pendingPaymentStatus, refreshPendingPayment } from "../services/pendingPayment.js";
+
 const router = express.Router();
 const introAccess = [protect, authorize("talent", "employer")];
 const introTarget = req => ({
@@ -75,6 +77,14 @@ const discountAccess = [
   (req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); },
   protect, authorize("talent", "employer"),
 ];
+router.get("/pending-payment", ...discountAccess, async (req, res, next) => {
+  try { return res.json(await pendingPaymentStatus(req.user)); }
+  catch (error) { return next(error); }
+});
+router.post("/pending-payment/refresh", ...discountAccess, async (req, res, next) => {
+  try { return res.json(await refreshPendingPayment(req.user, req.app.locals.introOfferMerchant)); }
+  catch (error) { return next(error); }
+});
 router.get("/checkout-price", ...discountAccess, getCheckoutPrice);
 router.post("/discount-quote", ...discountAccess, quoteDiscount);
 router.post("/discount-reservation", ...discountAccess, reserveDiscount);

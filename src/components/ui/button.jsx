@@ -38,12 +38,16 @@ const buttonVariants = cva(
 
 function Button({ className, variant, size, asChild = false, ...props }) {
   const Comp = asChild ? Slot : "button";
+  const child = asChild && React.isValidElement(props.children) ? props.children.props : {};
+  const disabled = asChild && (props.disabled || String(props["aria-disabled"]) === "true" ||
+    child.disabled || String(child["aria-disabled"]) === "true");
 
   return (
     <Comp
       data-slot="button"
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
+      {...(disabled && { inert: true, "aria-disabled": true })}
     />
   );
 }

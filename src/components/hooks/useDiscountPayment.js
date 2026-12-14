@@ -32,7 +32,9 @@ function openHosted(url) {
   const localFake = import.meta.env.DEV && window.location.hostname === "127.0.0.1" &&
     new URL(API_BASE_URL).hostname === "127.0.0.1" && target.protocol === "http:" && target.hostname === "127.0.0.1" &&
     /^\/hosted\/QND-DISCOUNT-[a-f0-9]{64}$/.test(target.pathname) && !target.search && !target.hash;
-  if ((!localFake && target.origin !== "https://checkout.flutterwave.com") || target.username || target.password) {
+  const flutterwave = ["https://checkout.flutterwave.com", "https://checkout-v2.dev-flutterwave.com"].includes(target.origin) &&
+    /^\/v3\/hosted\/pay\/[A-Za-z0-9_-]+\/?$/.test(target.pathname);
+  if ((!localFake && !flutterwave) || target.username || target.password) {
     throw Error("The checkout link could not be confirmed.");
   }
   window.location.assign(target.href);
@@ -199,6 +201,7 @@ export function useDiscountPayment(owner, plan, firstEmployerPurchase = false) {
 
   const status = view.key === key && view.id === entry?.idempotencyKey ? view : {};
   return {
+    refreshSaved: () => entry?.idempotencyKey && check(entry),
     entry, locked: Boolean(raw), busy, ...status,
     start: quote => run(async () => {
       if (!belongs() || read() || quote?.payableMinor < 0 || quote?.plan !== plan) return;

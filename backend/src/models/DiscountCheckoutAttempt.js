@@ -14,6 +14,14 @@ const initializationSchema = new mongoose.Schema({
   txRef: { type: String, required: true },
   checkoutUrl: String,
   providerExpiresAt: Date,
+  cardOnly: Boolean,
+  rejection: new mongoose.Schema({
+    provider: { type: String, required: true, enum: ["flutterwave"] },
+    httpStatus: { type: Number, required: true, enum: [401] },
+    txRef: { type: String, required: true },
+    attemptId: { type: String, required: true },
+    reason: { type: String, required: true, enum: ["authorization_required", "merchant_key_required"] },
+  }, { _id: false }),
 }, { _id: false });
 
 const attemptSchema = new mongoose.Schema({

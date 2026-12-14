@@ -9,6 +9,7 @@ import { bachsSavedCardEvent } from "../config/introMerchants.js";
 import { IntroOfferAttempt } from "../models/IntroOffer.js";
 import { introMerchantFor, verifyBachsIntroPayment } from "../services/introProviders.js";
 import { closeBachsIntroCheckout, reconcileBachsIntroCheckout } from "../services/introOffer.js";
+import { closePendingPayment } from "../services/pendingPayment.js";
 import { settleVerifiedIntroRenewal } from "../services/introRenewal.js";
 import TalentPayment from "../models/TalentPayment.js";
 import EmployerPayment from "../models/EmployerPayment.js";
@@ -19,12 +20,10 @@ import {
   syncBachsSubscription,
   syncBachsInvoice,
   syncBachsUpgradeInvoiceCreated,
-  withSubscriptionLifecycleTransaction,
 } from "../services/subscriptionLifecycle.js";
 
 import {
   SubscriptionProviderEvent,
-  SubscriptionDowngrade,
 } from "../models/SubscriptionLifecycle.js";
 
 const eventRecordId = eventId => `bachs:${eventId}`;
@@ -188,22 +187,8 @@ async function processCheckoutExpired(data) {
     const closed = await closeBachsIntroCheckout({ txRef: payment.txRef, checkoutId: data.checkout_id });
     return { status: closed ? "processed" : "ignored" };
   }
-  return withSubscriptionLifecycleTransaction(role, payment[role], async ({ Payment, session }) => {
-    const result = await Payment.updateOne({
-      _id: payment._id, provider: "bachs", providerCheckoutId: data.checkout_id,
-      status: { $in: ["pending", "failed"] }, "metadata.collectionClosed": { $ne: true },
-    }, {
-      $set: { status: "failed", failureReason: "bachs_checkout_expired", "metadata.collectionClosed": true },
-    }, { session });
-    if (result.modifiedCount && payment.metadata?.upgradeRequest) {
-      await SubscriptionDowngrade.updateOne({
-        _id: payment.metadata.upgradeRequest, payment: payment._id, status: "awaiting_payment",
-      }, {
-        $set: { status: "failed", outcome: "failed", outcomeReason: "bachs_checkout_expired" },
-      }, { session });
-    }
-    return { status: result.modifiedCount ? "processed" : "ignored" };
-  }, { allowMissingAccount: true });
+  const closed = await closePendingPayment({ role, accountId: payment[role], payment });
+  return { status: closed ? "processed" : "ignored" };
 }
 
 async function processIntroCheckout({ txRef, checkoutId, merchant, savedEvidence }) {

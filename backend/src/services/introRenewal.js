@@ -1,6 +1,6 @@
 import { cancelBachsTrialSubscription } from "../utils/bachs.js";
 import { randomUUID } from "node:crypto";
-import { hasCurrentIntroConsent, hasLegacyTalentMonthlyConsent, introVersion } from "./introConsent.js";
+import { hasCurrentIntroConsent, hasLegacyTalentMonthlyConsent, introVersion, revisedIntroVersions } from "./introConsent.js";
 import { IntroOfferAttempt } from "../models/IntroOffer.js";
 import { SubscriptionLifecycle } from "../models/SubscriptionLifecycle.js";
 import { introProvider, introMerchantFor } from "./introProviders.js";
@@ -43,7 +43,7 @@ function withOffer(offer, work) {
 
 function canRenew({ account, subscription, offer, state }) {
   const consent = offer.consent;
-  const revised = consent?.version === introVersion;
+  const revised = revisedIntroVersions.includes(consent?.version);
   const renewalPlan = revised ? consent.renewalPlan : eligiblePlans[offer.role];
   const expectedPlan = subscription?.introExpiresAt ? eligiblePlans[offer.role] : renewalPlan;
   return consent?.acceptedAt instanceof Date && consent.currency === currency && consent.interval === "monthly" &&
@@ -116,7 +116,7 @@ export async function settleVerifiedIntroRenewal({ role, paymentId, offerRef, tr
     if (!id || transaction.tx_ref !== payment.txRef || (!successful && transaction.status !== "failed")) {
       return { activated: false, reason: "intro_renewal_unconfirmed" };
     }
-    const revised = offer.consent?.version === introVersion;
+    const revised = revisedIntroVersions.includes(offer.consent?.version);
     const expectedMinor = revised ? offer.consent.renewalMinor : legacyRenewalMinor;
     const expectedPlan = revised ? offer.consent.renewalPlan : eligiblePlans[role];
     const exact = transaction.currency === currency && payment.currency === currency &&
@@ -246,7 +246,7 @@ export async function runIntroRenewals({ gateway, gatewayForProvider = provider 
   }
   const held = providers.flatMap(provider => Object.keys(eligiblePlans)
     .filter(role => !canDispatch(role, true, provider))
-    .map(role => ({ role, "consent.version": introVersion, ...(provider === "bachs"
+    .map(role => ({ role, "consent.version": { $in: revisedIntroVersions }, ...(provider === "bachs"
       ? { provider } : { provider: { $in: [null, "flutterwave"] } }) })));
   const due = await IntroOfferAttempt.find({
     ...providerFilter, bachsTrialProductId: { $exists: false }, status: "redeemed", "renewal.dueAt": { $lte: now }, "renewal.consentRequiredAt": { $exists: false },
@@ -255,7 +255,7 @@ export async function runIntroRenewals({ gateway, gatewayForProvider = provider 
     .sort({ "renewal.dueAt": 1 }).limit(limit).lean();
   for (const offer of due) {
     const provider = introProvider(offer);
-    if (!canDispatch(offer.role, offer.consent?.version === introVersion, provider)) continue;
+    if (!canDispatch(offer.role, revisedIntroVersions.includes(offer.consent?.version), provider)) continue;
     const selectedGateway = gatewayForProvider(provider);
     await processOffer(async () => {
       const charge = await claim(offer, clock());

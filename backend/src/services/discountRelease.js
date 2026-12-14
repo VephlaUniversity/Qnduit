@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { isDeepStrictEqual } from "node:util";
 import DiscountCode from "../models/DiscountCode.js";
 import { DiscountAccountSlot, DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import { SubscriptionCharge, SubscriptionLifecycle } from "../models/SubscriptionLifecycle.js";
@@ -21,9 +22,9 @@ function released(attempt, release, replayed) {
     releasedAt: release?.releasedAt ?? null, replayed };
 }
 
-async function terminalEvidence(initialization) {
-  if (!initialization || !["ready", "rejected"].includes(initialization.state)) throw notTerminal();
-  const proof = await readDiscountReleaseEvidence(initialization);
+async function terminalEvidence(initialization, attemptId) {
+  if (!initialization || !["ready", "rejected", "unconfirmed"].includes(initialization.state)) throw notTerminal();
+  const proof = await readDiscountReleaseEvidence(initialization, attemptId);
   if (proof?.txRef !== initialization.txRef || proof?.cannotCollect !== true || proof?.hasSuccessfulCharge !== false ||
       !["failed", "expired", "disabled"].includes(proof.terminalState) ||
       typeof proof.evidenceId !== "string" || !/^[\w:.-]{1,128}$/.test(proof.evidenceId)) throw notTerminal();
@@ -38,7 +39,7 @@ export async function releaseDiscountReservation(user, attemptId, { dueBy } = {}
   if (observed.status === "released") return released(observed, observed.release, true);
   if (dueBy && !(observed.releaseCheckAt instanceof Date && observed.releaseCheckAt <= dueBy)) throw notTerminal();
   const initialization = observed.initialization;
-  const evidence = initialization === undefined ? undefined : await terminalEvidence(initialization);
+  const evidence = initialization === undefined ? undefined : await terminalEvidence(initialization, attemptId);
   const release = { reason: evidence ? "provider_terminal" : "never_initialized", releasedAt: new Date(), evidence };
 
   return withSubscriptionLifecycleTransaction(role, accountId, async ({ Payment, state, session }) => {
@@ -49,9 +50,8 @@ export async function releaseDiscountReservation(user, attemptId, { dueBy } = {}
     let observedState = { initialization: { $exists: false } };
     if (evidence) {
       const init = current.initialization;
-      if (!init || init.state !== initialization.state || init.txRef !== evidence.txRef ||
-          String(init.payment) !== String(initialization.payment) || init.checkoutUrl !== initialization.checkoutUrl) throw notTerminal();
-      const payment = await Payment.findOne({ _id: init.payment, [role]: accountId, txRef: init.txRef,
+      if (!isDeepStrictEqual(init, initialization)) throw notTerminal();
+      const payment = await Payment.findOne({ _id: init.payment, [role]: accountId, provider: "flutterwave", txRef: init.txRef,
         "metadata.discountCheckoutAttemptId": attemptId }).session(session).lean();
       if (!payment) throw inconsistent();
       if (!["pending", "failed"].includes(payment.status) || payment.transactionId || payment.paidAt ||

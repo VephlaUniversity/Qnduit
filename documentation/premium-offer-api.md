@@ -24,7 +24,8 @@ Returns the current state without recording a view or starting the countdown.
 
 The browser uses `expiresAt` and `serverNow` to render the live countdown
 after the first click. Reloading or signing in elsewhere reads the same
-deadline. At zero, the prompt displays “This offer has ended” and disables Pay.
+deadline. At zero, the prompt displays “This offer has ended” and links to
+standard checkout for Talent or the standard plan selector for Employers.
 
 ## POST /api/premium-offer/events
 
@@ -48,9 +49,31 @@ an unknown feature, or additional fields receive `400`. Unauthenticated
 requests receive `401`. Authenticated roles outside Talent and Employer
 receive `403`.
 
-The UI shows “The subscription offer will be available shortly.” temporarily
-after a successful active click. The offer API has no checkout, payment,
-subscription activation, or entitlement side effects.
+## Subscription checkout
+
+The prompt gets the current provider-backed terms from `GET
+/api/payments/intro-offer`. Talent reviews the Public Listing trial. Employers
+select one of the returned renewal plans and review the initial charge and the
+monthly rate for that plan. The Talent trial starts at USD 0. New Employer
+intros start at USD 1.00, plus any buyer processing fee quoted by Bachs.
+An active click opens the shared consent dialog.
+
+The dialog submits the existing `POST /api/payments/intro-checkout` endpoint
+with `accepted: true`, the displayed `termsVersion`, and `renewalPlan`. The
+server validates eligibility and sends the payment provider’s hosted URL.
+Subscription access starts after provider verification through the existing
+payment flow.
+
+Once the account’s countdown expires, `GET /api/payments/intro-offer` returns
+`{ "available": false }`. With valid checkout terms, `POST
+/api/payments/intro-checkout` returns `409 INTRO_OFFER_EXPIRED` before creating
+or returning a checkout. An issued checkout can still settle through the normal
+payment reconciliation flow. Accounts that have never started the countdown
+can continue to use the existing signup and plan-page intro entry points.
+
+After expiry, Talent opens the standard Public Listing checkout. Employers
+choose a standard tier on the Packages page. Both paths use the existing
+subscription checkout and verification endpoints.
 
 ## Feature endpoints
 

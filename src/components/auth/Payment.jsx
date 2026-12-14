@@ -1,19 +1,21 @@
 import { hasTalentPublicAccess } from "../utils/talentEntitlements";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ChevronLeft } from "lucide-react";
+import { Check, ChevronLeft } from "lucide-react";
 import { motion as Motion } from "framer-motion";
 import axios from "axios";
 
 import { API_BASE_URL } from "../utils/api";
-import { useTalentSubscription, talentPaymentToken } from "../hooks/useTalentSubscription";
+import { useTalentSubscription } from "../hooks/useTalentSubscription";
 import { usePlanAction } from "../hooks/usePlanAction";
 import { formatCheckoutUsd, useCheckoutDiscount } from "../hooks/useCheckoutDiscount";
 import { useDiscountPayment } from "../hooks/useDiscountPayment";
 import CheckoutDiscount from "../subscriptions/CheckoutDiscount";
 
-const paymentToken = userType => userType === "talent"
-  ? talentPaymentToken() : localStorage.getItem("token");
+import PendingPaymentStatus from "../subscriptions/PendingPaymentStatus";
+import { usePendingPayment } from "../hooks/usePendingPayment";
+import { paymentProviderName } from "../utils/paymentProviderName";
+import { useIntroOwner } from "../hooks/useSignupIntro";
 
 export const Payment = () => {
   const [searchParams] = useSearchParams();
@@ -36,6 +38,22 @@ export const Payment = () => {
   const blockedHandoff = firstEmployerPurchase && Boolean(discount.code) && !discount.quote;
   const fullPrice = discount.price.amount;
   const payment = useDiscountPayment(discount.owner, plan, firstEmployerPurchase);
+  const owner = useIntroOwner(userType);
+  const pendingPayment = usePendingPayment(owner, ({ status }) => {
+    setError("");
+    void payment.refreshSaved();
+    if (status === "successful" && userType === "talent") subscriptionState.refresh();
+  });
+  const { probe } = pendingPayment;
+  useEffect(() => {
+    if (["ready", "unknown"].includes(payment.phase)) return probe();
+  }, [payment.phase, probe]);
+  const earlierPayment = pendingPayment.state?.unresolved === true;
+  const provider = paymentProviderName(earlierPayment
+    ? pendingPayment.state.provider ?? (payment.attempt?.checkoutUrl ? "flutterwave" : undefined)
+    : payment.attempt?.checkoutUrl ? "flutterwave" : discount.price.provider);
+  const resumed = pendingPayment.state?.status === "open" ? pendingPayment.state : null;
+
   const anotherPlan = payment.entry && payment.entry.plan !== plan;
   const zero = discount.quote?.payableMinor === 0;
   const confirm = payment.phase === "confirm" && payment.attempt?.payableMinor >= 0;
@@ -43,6 +61,10 @@ export const Payment = () => {
   const noCharge = zero || payment.attempt?.payableMinor === 0;
   const periodDate = value => new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(value));
   const redeemed = payment.phase === "redeemed";
+  const confirmedGrant = redeemed && payment.attempt?.payableMinor === 0 && grant;
+  const displayPlan = confirmedGrant ? payment.attempt.plan : resumed?.plan;
+  const summaryPlan = displayPlan === "public" && confirmedGrant ? "Public Listing"
+    : displayPlan ? displayPlan[0].toUpperCase() + displayPlan.slice(1) : planName;
   const blockedByTalentSubscription = userType === "talent" && (currentPlan || subscriptionState.loading || subscriptionState.error);
   const checkoutLabel = payment.busy ? "Checking checkout…"
     : payment.phase === "ready" ? "Resume checkout"
@@ -77,7 +99,7 @@ export const Payment = () => {
       return;
     }
 
-    if (payment.blocksPayment() || blockedHandoff) return;
+    if (earlierPayment || payment.blocksPayment() || blockedHandoff) return;
     if (discount.quote) {
       await payment.start(discount.quote);
       return;
@@ -97,7 +119,7 @@ export const Payment = () => {
         { plan },
         {
           headers: {
-            Authorization: `Bearer ${paymentToken(userType)}`,
+            Authorization: `Bearer ${owner?.token}`,
           },
         }
       );
@@ -110,7 +132,8 @@ export const Payment = () => {
 
       window.location.assign(response.data.checkoutUrl);
     } catch (err) {
-      console.error("Payment checkout error:", err);
+      if (["SUBSCRIPTION_PAYMENT_UNRESOLVED", "SUBSCRIPTION_CHECKOUT_UNCONFIRMED", "SUBSCRIPTION_DISCOUNT_CHECKOUT_PENDING",
+        "SUBSCRIPTION_CHECKOUT_STALE"].includes(err.response?.data?.code)) pendingPayment.markUnresolved();
 
       setError(
         err.response?.data?.message ||
@@ -159,23 +182,34 @@ export const Payment = () => {
               <div className="flex justify-between">
                 <span className="text-gray-700">Subscription</span>
                 <span className="text-gray-900 font-semibold">
-                  {planName || "Invalid plan"}
+                  {summaryPlan || "Invalid plan"}
                 </span>
               </div>
 
               <div className="flex justify-between">
-                <span className="text-gray-700">Billing</span>
+                <span className="text-gray-700">{confirmedGrant ? "Access" : "Billing"}</span>
                 <span className="text-gray-900 font-semibold">{noCharge ? "One month" : "Monthly"}</span>
               </div>
+              {confirmedGrant ? <div className="flex justify-between">
+                <span className="text-gray-700">Total</span>
+                <span className="font-semibold text-gray-900">{formatCheckoutUsd(payment.attempt.payableMinor)}</span>
+              </div> : <div className="flex justify-between">
+                <span className="text-gray-700">Payment provider</span>
+                <span className="font-semibold text-gray-900">{noCharge && !earlierPayment ? "No payment required." : provider || "Checking provider…"}</span>
+              </div>}
             </div>
 
-            <div className="mt-8 text-gray-900">
-              <CheckoutDiscount discount={discount} disabled={loading || pending} payment={{ ...payment, plan }} />
-            </div>
+            {!confirmedGrant && <div className="mt-8 text-gray-900">
+              {resumed && Number.isFinite(resumed.amount)
+                ? <p className="text-sm font-semibold">Saved checkout total {new Intl.NumberFormat("en", {
+                  style: "currency", currency: resumed.currency,
+                }).format(resumed.amount)}</p>
+                : !earlierPayment && <CheckoutDiscount discount={discount} disabled={loading || pending} payment={{ ...payment, plan }} />}
+            </div>}
 
-            <div className="mt-8 p-4 bg-blue-50 rounded-lg">
+            {!confirmedGrant && <div className="mt-8 p-4 bg-blue-50 rounded-lg">
               <p className="text-sm text-gray-600">
-                <span className="font-semibold">{planName || "No plan selected"}</span>
+                <span className="font-semibold">{summaryPlan || "No plan selected"}</span>
                 {" "} - Monthly subscription
               </p>
 
@@ -183,78 +217,104 @@ export const Payment = () => {
                 Account Type:{" "}
                 <span className="capitalize">{userType}</span>
               </p>
-            </div>
+            </div>}
           </Motion.div>
 
           {/* Payment Details */}
           <Motion.div
-            className="p-8 flex flex-col justify-center"
+            className="p-8 flex flex-col justify-center text-gray-900"
             initial={{ opacity: 0, x: 24 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.5, ease: "easeOut", delay: 0.2 }}
           >
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">
-              Secure Checkout
-            </h2>
+            {confirmedGrant ? (
+              <section aria-labelledby="grant-confirmation" className="space-y-5 rounded-xl border border-gray-200 p-5 sm:p-6">
+                <div className="flex items-start gap-3">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-700">
+                    <Check aria-hidden="true" className="size-4" />
+                  </span>
+                  <div>
+                    <h2 id="grant-confirmation" className="text-lg font-semibold text-gray-900">{summaryPlan} activated</h2>
+                    <p className="mt-1 text-sm leading-relaxed text-gray-600">
+                      Access from {periodDate(grant.startsAt)} to {periodDate(grant.endsAt)} (UTC). No recurring billing.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link to={userType === "talent" ? "/talent-dashboard/my-plan" : "/dashboard/packages"}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg bg-gray-900 px-4 text-sm font-semibold text-white transition hover:bg-gray-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-900">
+                    {userType === "talent" ? "View My Plan" : "View My Packages"}
+                  </Link>
+                  <button type="button" onClick={payment.dismissConfirmed} disabled={payment.busy}
+                    className="min-h-11 rounded-lg px-4 text-sm font-medium text-gray-600 enabled:hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-900 disabled:cursor-not-allowed disabled:opacity-60">
+                    Dismiss
+                  </button>
+                </div>
+              </section>
+            ) : <>
+              <h2 className="text-2xl font-bold text-gray-900 mb-4">
+                Secure Checkout
+              </h2>
 
-            <p className="text-sm text-gray-600 mb-6">
-              {noCharge
-                ? "This discount covers one subscription period. No payment or recurring billing is required."
-                : "Continue to Flutterwave to complete your payment securely. Your account details will be retrieved by our backend."}
-            </p>
+              <p className="text-sm text-gray-600 mb-6">
+                {earlierPayment
+                  ? "Resolve your earlier payment before starting another checkout."
+                  : noCharge ? "This discount covers one subscription period."
+                    : provider ? `Continue to ${provider} to complete your payment securely.` : "Checking payment provider…"}
+              </p>
 
-            {userType === "talent" && subscriptionState.error && <p role="alert" className="text-red-600 mb-4">{subscriptionState.error} <button type="button" onClick={subscriptionState.refresh}>Try again</button></p>}
-            {error && (
-              <div
-                role="alert"
-                className="mb-5 p-3 rounded-lg bg-red-50 border border-red-200 text-red-600 text-sm"
+              {userType === "talent" && subscriptionState.error && <p role="alert" className="text-red-600 mb-4">{subscriptionState.error} <button type="button" onClick={subscriptionState.refresh}>Try again</button></p>}
+              {error && (
+                <div
+                  role="alert"
+                  className="mb-5 p-3 rounded-lg bg-red-50 border border-red-200 text-red-600 text-sm"
+                >
+                  {error}
+                </div>
+              )}
+
+              <PendingPaymentStatus payment={pendingPayment} checkout />
+              {payment.message && <p role="status" className="mb-3 text-sm text-gray-800">{payment.message}</p>}
+              {!earlierPayment && payment.locked && !redeemed && <p role="status" className="mb-3 text-sm text-gray-800">
+                {anotherPlan ? "You have a saved discounted checkout for another plan."
+                  : confirm ? "Review the saved total above and confirm before continuing."
+                    : payment.phase === "ready" ? "Your saved checkout link is ready to resume."
+                        : "Use this saved attempt to check or resume checkout. A new payment won’t start automatically."}
+              </p>}
+              {!earlierPayment && payment.locked && (anotherPlan && !redeemed ? <Link
+                className="font-semibold text-blue-700 underline"
+                to={`/payment?userType=${encodeURIComponent(userType)}&plan=${encodeURIComponent(payment.entry.plan)}`}>
+                Open saved checkout
+              </Link> : redeemed ? <div className="space-y-2 text-sm">
+                <p role="status">Payment confirmed.</p>
+                <Link className="font-semibold text-blue-700 underline" to={userType === "talent" ? "/talent-dashboard/my-plan" : "/dashboard/packages"}>View My Plan</Link>
+                <button type="button" onClick={payment.dismissConfirmed} disabled={payment.busy} className="ml-4 underline">Close saved checkout</button>
+              </div> : <Motion.button type="button"
+                disabled={payment.busy || ((confirm || payment.phase === "ready") && Boolean(blockedByTalentSubscription))}
+                onClick={payment.phase === "ready" ? payment.resume : payment.action}
+                className="min-h-11 w-full rounded-lg bg-gray-900 px-3 font-semibold text-white disabled:opacity-60">
+                {checkoutLabel}
+              </Motion.button>)}
+              {!earlierPayment && !payment.locked && <Motion.button
+                type="button"
+                onClick={() => submit(plan, "payNow")}
+                disabled={loading || pending || payment.busy || discount.pending || blockedHandoff ||
+                  (discount.available && discount.price.status !== "ready") || (userType === "talent" && subscriptionState.loading)}
+                aria-busy={loading || pending || payment.busy}
+                className="w-full bg-gray-900 text-white py-3 rounded-lg font-semibold hover:bg-gray-800 transition mt-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                whileTap={{ scale: loading ? 1 : 0.98 }}
               >
-                {error}
-              </div>
-            )}
+                {userType === "talent" && currentPlan ? "View My Plan" : loading ? "Connecting Payment Provider..."
+                  : zero ? "Activate subscription — $0.00"
+                    : discount.quote ? `Continue to Payment — ${formatCheckoutUsd(discount.quote.payableMinor)}`
+                      : !validPlan ? "Select a Valid Plan"
+                        : fullPrice == null ? "Continue to Payment" : `Continue to Payment — ${formatCheckoutUsd(fullPrice)}`}
+              </Motion.button>}
 
-            {payment.message && <p role="status" className="mb-3 text-sm text-gray-800">{payment.message}</p>}
-            {payment.locked && !redeemed && <p role="status" className="mb-3 text-sm text-gray-800">
-              {anotherPlan ? "You have a saved discounted checkout for another plan."
-                : confirm ? "Review the saved total above and confirm before continuing."
-                  : payment.phase === "ready" ? "Your saved checkout link is ready to resume."
-                      : "Use this saved attempt to check or resume checkout. A new payment won’t start automatically."}
-            </p>}
-            {payment.locked && (anotherPlan && !redeemed ? <Link
-              className="font-semibold text-blue-700 underline"
-              to={`/payment?userType=${encodeURIComponent(userType)}&plan=${encodeURIComponent(payment.entry.plan)}`}>
-              Open saved checkout
-            </Link> : redeemed ? <div className="space-y-2 text-sm">
-              <p role="status">{grant ? "No-charge subscription activated." : "Payment confirmed."}</p>
-              {grant && <p>{periodDate(grant.startsAt)} – {periodDate(grant.endsAt)} (UTC). No recurring billing.</p>}
-              <Link className="font-semibold text-blue-700 underline" to={userType === "talent" ? "/talent-dashboard/my-plan" : "/dashboard/packages"}>View My Plan</Link>
-              <button type="button" onClick={payment.dismissConfirmed} disabled={payment.busy} className="ml-4 underline">Close saved checkout</button>
-            </div> : <Motion.button type="button"
-              disabled={payment.busy || ((confirm || payment.phase === "ready") && Boolean(blockedByTalentSubscription))}
-              onClick={payment.phase === "ready" ? payment.resume : payment.action}
-              className="min-h-11 w-full rounded-lg bg-gray-900 px-3 font-semibold text-white disabled:opacity-60">
-              {checkoutLabel}
-            </Motion.button>)}
-            {!payment.locked && <Motion.button
-              type="button"
-              onClick={() => submit(plan, "payNow")}
-              disabled={loading || pending || payment.busy || discount.pending || blockedHandoff ||
-                (discount.available && discount.price.status !== "ready") || (userType === "talent" && subscriptionState.loading)}
-              aria-busy={loading || pending || payment.busy}
-              className="w-full bg-gray-900 text-white py-3 rounded-lg font-semibold hover:bg-gray-800 transition mt-2 disabled:opacity-60 disabled:cursor-not-allowed"
-              whileTap={{ scale: loading ? 1 : 0.98 }}
-            >
-              {userType === "talent" && currentPlan ? "View My Plan" : loading ? "Connecting Payment Provider..."
-                : zero ? "Activate subscription — $0.00"
-                  : discount.quote ? `Continue to Payment — ${formatCheckoutUsd(discount.quote.payableMinor)}`
-                    : !validPlan ? "Select a Valid Plan"
-                      : fullPrice == null ? "Continue to Payment" : `Continue to Payment — ${formatCheckoutUsd(fullPrice)}`}
-            </Motion.button>}
-
-            <p className="text-xs text-gray-500 text-center mt-6">
-              Secure payment powered by{" "}
-              <span className="font-semibold">Flutterwave</span>
-            </p>
+              {provider && (earlierPayment || !noCharge) && <p className="text-xs text-gray-500 text-center mt-6">
+                Secure payment powered by {provider}
+              </p>}
+            </>}
           </Motion.div>
         </Motion.div>
       </div>

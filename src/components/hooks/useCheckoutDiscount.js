@@ -35,7 +35,8 @@ export function useCheckoutDiscount({ role, plan, previewToken, firstEmployerPur
       const result = data?.price;
       if (data?.success !== true || result?.plan !== plan || result.currency !== "USD" ||
           !cents(result.originalMinor) || result.originalMinor === 0) throw Error("Invalid checkout price.");
-      setBase({ scope, status: "ready", amount: result.originalMinor });
+      setBase({ scope, status: "ready", amount: result.originalMinor, provider: result.provider,
+        paidDiscountAvailable: result.paidDiscountAvailable === true });
     }).catch(error => {
       if (!controller.signal.aborted) {
         setBase({ scope, status: "error", error: friendlyError(error, "Could not load the price. Reload to try again.") });
