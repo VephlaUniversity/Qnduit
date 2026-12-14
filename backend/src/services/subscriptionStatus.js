@@ -1,4 +1,4 @@
-import { introVersion, bachsEmployerSandboxVersion } from "./introConsent.js";
+import { introVersion, employerIntroVersion, revisedIntroVersions, bachsEmployerSandboxVersion } from "./introConsent.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import Talent from "../models/Talent.js";
@@ -107,6 +107,8 @@ export function subscriptionStatusFromEvidence({ account, subscription, payment,
   const verifiedIntro = isIntro && ["flutterwave", "bachs"].includes(subscription?.provider) &&
     Boolean(subscription.lastTxRef && subscription.lastTransactionId) &&
     payment.currency === "USD" && (usdMinorUnits(payment.amount) === 99 ||
+      role === "employer" && usdMinorUnits(payment.amount) === 100 &&
+      payment.metadata?.introTermsVersion === employerIntroVersion ||
       role === "employer" && subscription.provider === "bachs" && usdMinorUnits(payment.amount) === 100 &&
       payment.metadata?.introTermsVersion === bachsEmployerSandboxVersion &&
       Number.isInteger(payment.metadata.processingFeeMinor) && payment.metadata.processingFeeMinor >= 0 &&
@@ -120,7 +122,7 @@ export function subscriptionStatusFromEvidence({ account, subscription, payment,
     graceEnd !== null && graceEnd > periodEnd && time < graceEnd &&
     Boolean(payment) && subscription.provider !== "no_charge" &&
     !subscription.cancelAtPeriodEnd && !subscription.canceledAt && !subscription.endedAt &&
-    (!isIntro || verifiedIntro && !(role === "employer" && payment.metadata?.introTermsVersion === introVersion));
+    (!isIntro || verifiedIntro && !(role === "employer" && revisedIntroVersions.includes(payment.metadata?.introTermsVersion)));
   const plan = subscription?.plan || "free";
   let status;
   let reason;

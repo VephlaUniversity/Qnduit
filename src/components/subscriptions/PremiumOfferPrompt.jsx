@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import axios from "axios";
 import { Lock } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import { API_BASE_URL } from "../utils/api";
+import { employerPlanName } from "../utils/employerSubscription";
 import { browserSessions } from "../utils/requestSafety";
 import { friendlyError } from "../utils/userMessage";
+import { IntroCheckout, useIntroOffer } from "./IntroOffer";
 
 const endpoint = `${API_BASE_URL}/api/premium-offer`;
 const offerChanged = "qnduit:premium-offer-changed";
@@ -28,17 +31,27 @@ function formatRemaining(seconds) {
     .map(value => String(value).padStart(2, "0")).join(":");
 }
 
-function OfferForSession({ actor, feature, token }) {
+function OfferForSession({ actor, feature, role, token }) {
   const headingId = useId();
+  const navigate = useNavigate();
   const [offer, setOffer] = useState(null);
   const [left, setLeft] = useState(null);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [renewalPlan, setRenewalPlan] = useState("");
   const viewed = useRef(false);
   const posting = useRef(false);
   const version = useRef(0);
   const headers = { Authorization: `Bearer ${token}` };
+  const intro = useIntroOffer(role, { expectedActor: actor });
+  const employer = role === "employer";
+  const plan = employer ? renewalPlan : "public";
+  const plans = Object.keys(intro.options);
+  const offerPlan = intro.options[plan] ? plan : plans[0];
+  const terms = intro.options[offerPlan];
+  const expired = offer?.expired || left === 0;
+  const standard = expired || (!intro.loading && !terms);
+  const standardPath = employer ? "/dashboard/packages" : "/payment?plan=public&userType=talent";
 
   function receive(data) {
     const remainingMs = Date.parse(data.expiresAt) - Date.parse(data.serverNow);
@@ -102,25 +115,28 @@ function OfferForSession({ actor, feature, token }) {
     return () => clearInterval(timer);
   }, [offer]);
 
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(""), 6000);
-    return () => clearTimeout(timer);
-  }, [notice]);
+  function expire() {
+    setOffer(current => current && { ...current, active: false, expired: true });
+    setLeft(0);
+    window.dispatchEvent(new CustomEvent(offerChanged, { detail: actor }));
+  }
 
-  async function pay() {
-    if (posting.current || offer?.expired || left === 0) return;
+  async function pay(button) {
+    if (standard || (offer?.active && remainingAt(offer, performance.now()) === 0)) {
+      navigate(standardPath);
+      return;
+    }
+    if (posting.current || !offer || !intro.options[plan]) return;
     posting.current = true;
     const id = ++version.current;
     setWorking(true);
     setError("");
-    setNotice("");
     try {
       const { data } = await axios.post(`${endpoint}/events`, { feature, action: "click" }, { headers, timeout: 10000 });
       if (id !== version.current) return;
       receive(data);
       window.dispatchEvent(new CustomEvent(offerChanged, { detail: actor }));
-      if (data.status === "active") setNotice("The subscription offer will be available shortly.");
+      if (data.status === "active") intro.open(plan, button);
     } catch (err) {
       if (id === version.current && !axios.isCancel(err)) {
         setError(friendlyError(err, "Unable to start the offer. Please try again."));
@@ -131,7 +147,6 @@ function OfferForSession({ actor, feature, token }) {
     }
   }
 
-  const expired = offer?.expired || left === 0;
   return (
     <section aria-labelledby={headingId} className="@container my-4 w-full max-w-2xl rounded-xl border border-blue-500/25 bg-[#1A1A1E] text-white">
       <div className="flex flex-col gap-4 p-5 @min-[34rem]:flex-row @min-[34rem]:items-center @min-[34rem]:justify-between @min-[34rem]:gap-6 @min-[34rem]:p-6">
@@ -140,17 +155,32 @@ function OfferForSession({ actor, feature, token }) {
             <Lock aria-hidden="true" className="size-4 shrink-0 text-blue-400" />
             {featureHeadings[feature] ?? "Unlock premium access"}
           </h2>
-          <p className="mt-2 text-sm leading-6 text-gray-300">Pay $1.00 today to begin. 2 days full access, then $5.99/month.</p>
           {expired ? <p role="status" className="mt-1 text-sm text-gray-300">This offer has ended.</p>
-            : left !== null && <p className="mt-1 text-sm tabular-nums text-blue-200" role="timer">Offer ends in {formatRemaining(left)}</p>}
-          {notice && <p role="alert" className="mt-1 text-sm text-blue-100">{notice}</p>}
+            : terms && <>
+              <p className="mt-2 text-sm leading-6 text-gray-300">
+                {employer ? `Get ${terms.introHours / 24} days of Platinum access for ${intro.initial(offerPlan)}, then continue on your selected plan.`
+                  : `${terms.introHours / 24} free days of Public Listing, then ${intro.monthly(offerPlan)}/month unless you cancel.`}
+              </p>
+              {left !== null && <p className="mt-1 text-sm tabular-nums text-blue-200" role="timer">Offer ends in {formatRemaining(left)}</p>}
+              {employer && <label className="mt-3 block text-sm text-gray-300">
+                Monthly plan after the intro
+                <select value={renewalPlan} onChange={event => setRenewalPlan(event.target.value)} disabled={working}
+                  className="mt-1 block w-full rounded-md border border-white/20 bg-[#1A1A1E] p-2 text-sm text-white">
+                  <option value="">Choose a plan</option>
+                  {plans.map(option => <option key={option} value={option}>{employerPlanName(option)} · {intro.monthly(option)}/month</option>)}
+                </select>
+              </label>}
+            </>}
           {error && <p role="alert" className="mt-1 text-sm text-red-200">{error}</p>}
         </div>
-        <button type="button" onClick={pay} disabled={working || expired}
+        <button type="button" onClick={event => pay(event.currentTarget)}
+          disabled={working || (!standard && (!offer || !intro.options[plan]))}
           className="min-h-11 w-full shrink-0 whitespace-nowrap rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white hover:bg-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 disabled:cursor-not-allowed disabled:opacity-60 @min-[34rem]:w-auto">
-          {working ? "Please wait…" : "Pay $1.00"}
+          {working ? "Please wait…" : standard ? (employer ? "View standard plans" : "Continue to standard checkout")
+            : intro.loading ? "Checking offer…" : "Review intro offer"}
         </button>
       </div>
+      <IntroCheckout offer={intro} expired={expired} onExpired={expire} />
     </section>
   );
 }
@@ -160,5 +190,5 @@ export default function PremiumOfferPrompt({ feature }) {
   if (!user) return null;
   const actor = `${user.userType}:${user.id || user._id}`;
   const token = browserSessions().find(session => session.actor === actor)?.token;
-  return token ? <OfferForSession key={`${actor}:${feature}:${token}`} actor={actor} feature={feature} token={token} /> : null;
+  return token ? <OfferForSession key={`${actor}:${feature}:${token}`} actor={actor} feature={feature} role={user.userType} token={token} /> : null;
 }

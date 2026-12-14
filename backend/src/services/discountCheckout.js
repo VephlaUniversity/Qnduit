@@ -1,3 +1,5 @@
+import { getActiveSubscriptionPaymentProvider } from "../config/paymentProvider.js";
+import { flutterwaveLinkExpiry } from "./pendingPaymentGateway.js";
 import { requireNewSubscriptionWithoutBilling } from "./noChargeEligibility.js";
 import process from "node:process";
 import { EMPLOYER_PLANS } from "../config/employerPlans.js";
@@ -8,7 +10,7 @@ import { SubscriptionLifecycle } from "../models/SubscriptionLifecycle.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { requireNoUnresolvedSubscriptionPayment, withSubscriptionLifecycleTransaction } from "./subscriptionLifecycle.js";
 import { discountFailure as fail } from "./discountQuote.js";
-import { isFlutterwaveHostedCheckoutUrl, readDiscountRecurringPlan, requestFlutterwaveHostedCheckout } from "./discountCheckoutGateway.js";
+import { matchesFlutterwaveRejection, isFlutterwaveHostedCheckoutUrl, readDiscountRecurringPlan, requestFlutterwaveHostedCheckout } from "./discountCheckoutGateway.js";
 
 const catalogs = { talent: TALENT_PLANS, employer: EMPLOYER_PLANS };
 const recurringCadence = "monthly";
@@ -104,6 +106,9 @@ export async function initializeDiscountCheckout(user, attemptId) {
   requireActiveAccount(user);
   const lifecycleKey = `${role}:${accountId}`;
   if (attempt.initialization) return savedCheckout(attempt, lifecycleKey, true);
+  if (getActiveSubscriptionPaymentProvider() !== "flutterwave") {
+    throw fail(409, "DISCOUNT_PROVIDER_UNAVAILABLE", "This provider supports only eligible no-payment discounts.");
+  }
   if (attempt.payableMinor === 0) {
     throw fail(400, "DISCOUNT_CHECKOUT_ZERO_PAYABLE", "A zero-payable reservation requires a separate activation flow.");
   }
@@ -165,11 +170,13 @@ export async function initializeDiscountCheckout(user, attemptId) {
   if (!claim.claimed) return savedCheckout(claim.attempt, lifecycleKey, true);
   const { initialization, customer } = claim;
   const callback = role === "talent" ? "callback" : "employer/payment/callback";
+  const requestedExpiry = flutterwaveLinkExpiry();
   let reply;
   try {
     reply = await requestFlutterwaveHostedCheckout({
       tx_ref: initialization.txRef, amount: attempt.payableMinor / 100,
-      currency: attempt.currency, payment_plan: recurring.paymentPlanId,
+      currency: attempt.currency, payment_plan: recurring.paymentPlanId, payment_options: "card",
+      link_expiration: requestedExpiry.toISOString(),
       redirect_url: `${process.env.BACKEND_URL}/api/payments/${callback}`,
       customer, customizations: { title: "Qnduit subscription", description: `${attempt.plan} subscription checkout` },
       meta: { checkoutAttemptId: attemptId }, configurations: { session_duration: 10, max_retry_attempt: 5 },
@@ -179,11 +186,12 @@ export async function initializeDiscountCheckout(user, attemptId) {
   }
 
   const providerExpiresAt = typeof reply?.providerExpiresAt === "string" &&
-    /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(reply.providerExpiresAt) ? new Date(reply.providerExpiresAt) : null;
+    /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(reply.providerExpiresAt) ? new Date(reply.providerExpiresAt) : requestedExpiry;
   const validExpiry = reply?.providerExpiresAt == null || (providerExpiresAt && Number.isFinite(providerExpiresAt.getTime()));
   const ready = reply?.state === "ready" && isFlutterwaveHostedCheckoutUrl(reply.checkoutUrl) && validExpiry;
-  const outcome = ready ? { state: "ready", checkoutUrl: reply.checkoutUrl, ...(providerExpiresAt ? { providerExpiresAt } : {}) }
-    : { state: reply?.state === "rejected" ? "rejected" : "unconfirmed" };
+  const rejected = reply?.state === "rejected" && matchesFlutterwaveRejection(reply.rejection, initialization.txRef, attemptId);
+  const outcome = ready ? { state: "ready", checkoutUrl: reply.checkoutUrl, cardOnly: true, ...(providerExpiresAt ? { providerExpiresAt } : {}) }
+    : rejected ? { state: "rejected", rejection: reply.rejection } : { state: "unconfirmed" };
   // An ambiguous database write leaves the claim intact. The server never sends
   // a second provider POST for the same reservation.
   const savedFields = { initialization: { ...initialization, ...outcome } };

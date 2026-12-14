@@ -19,8 +19,8 @@ export function offerStatus(offer, now = new Date()) {
   };
 }
 
-export async function readPremiumOffer(accountKey) {
-  const offer = await PremiumOffer.findById(accountKey, { expiresAt: 1 }).lean();
+export async function readPremiumOffer(accountKey, session = null) {
+  const offer = await PremiumOffer.findById(accountKey, { expiresAt: 1 }).session(session).lean();
   return offerStatus(offer);
 }
 

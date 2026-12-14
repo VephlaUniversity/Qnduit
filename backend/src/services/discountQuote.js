@@ -1,3 +1,5 @@
+import { getActiveSubscriptionPaymentProvider } from "../config/paymentProvider.js";
+import { DiscountAccountSlot } from "../models/DiscountCheckoutAttempt.js";
 import { requireNewSubscriptionWithoutBilling } from "./noChargeEligibility.js";
 import jwt from "jsonwebtoken";
 import process from "node:process";
@@ -8,7 +10,7 @@ import EmployerSubscription from "../models/EmployerSubscription.js";
 import TalentSubscription from "../models/TalentSubscription.js";
 import { SubscriptionLifecycle } from "../models/SubscriptionLifecycle.js";
 import { checkNewEmployerUpgrade, UPGRADE_AUDIENCE, UPGRADE_POLICY } from "../services/employerUpgrade.js";
-import { PLAN_REQUEST_ID } from "../utils/employerPlanRequest.js";
+import { PLAN_REQUEST_ID, planRequestHash } from "../utils/employerPlanRequest.js";
 import { calculateDiscount } from "../utils/calculateDiscount.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 
@@ -21,7 +23,8 @@ export function checkoutPrice(role, plan) {
   const catalog = Object.hasOwn(catalogs, role) ? catalogs[role] : null;
   const price = catalog && typeof plan === "string" && Object.hasOwn(catalog, plan) ? catalog[plan] : null;
   if (!price) throw discountFailure(400, "DISCOUNT_QUOTE_PLAN_INVALID", "Select a supported paid plan for your account.");
-  return catalogPrice(plan, price);
+  const provider = getActiveSubscriptionPaymentProvider();
+  return { ...catalogPrice(plan, price), provider, paidDiscountAvailable: provider === "flutterwave" && Boolean(process.env.FLW_SECRET_KEY) && Number.isSafeInteger(price.paymentPlanId) && price.paymentPlanId > 0 };
 }
 
 function catalogPrice(plan, price) {
@@ -96,6 +99,10 @@ export async function resolveDiscountCheckout(user, input, session = null) {
   if (accountStatus !== "active" || isVerified !== true) {
     throw discountFailure(403, "SUBSCRIPTION_CHECKOUT_DENIED", "An active account with confirmed email is required.");
   }
+  const slotId = planRequestHash(["discount-account-slot-v1", code, role, String(_id)]);
+  if (await DiscountAccountSlot.exists({ _id: slotId }).session(session)) {
+    throw discountFailure(409, "DISCOUNT_ACCOUNT_ALREADY_OCCUPIED", "Your account already holds or has used this discount code.");
+  }
   let upgrade;
   if (previewToken) {
     const accountId = String(_id);
@@ -115,6 +122,9 @@ export async function resolveDiscountCheckout(user, input, session = null) {
   const discount = await DiscountCode.findById(code)
     .select("_id active startsAt expiresAt eligiblePlans terms revision maxTotalUses heldUses successfulUses").session(session).lean();
   const pricing = buildDiscountQuote(discount, { role, plan, price });
+  if (pricing.payableMinor > 0 && !checkoutPrice(role, plan).paidDiscountAvailable) {
+    throw discountFailure(409, "DISCOUNT_PROVIDER_UNAVAILABLE", "A paid discount is unavailable for this checkout. Eligible no-payment codes can still be used.");
+  }
   // The authenticated role and server-calculated total determine billing eligibility.
   // The handoff flag only preserves the positive-total restriction on that screen.
   const firstEmployerPurchase = role === "employer" && pricing.payableMinor > 0;

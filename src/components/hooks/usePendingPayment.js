@@ -1,0 +1,53 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import axios from "axios";
+import { API_BASE_URL } from "../utils/api";
+import { browserSessions } from "../utils/requestSafety";
+
+const endpoint = `${API_BASE_URL}/api/payments/pending-payment`;
+export function usePendingPayment(owner, onSettled) {
+  const token = owner?.token;
+  const actor = owner?.actor;
+  const [result, setResult] = useState(null);
+  const [busyToken, setBusyToken] = useState(null);
+  const active = useRef(null);
+  const read = useRef(null);
+  const belongs = useCallback(() => browserSessions().some(session => session.token === token && session.actor === actor), [actor, token]);
+  const probe = useCallback(() => {
+    if (!token) return;
+    read.current?.abort();
+    const request = new AbortController();
+    read.current = request;
+    axios.get(endpoint, { headers: { Authorization: `Bearer ${token}` }, signal: request.signal, timeout: 10000, qnduitBoundedRead: true })
+      .then(({ data }) => {
+        if (!request.signal.aborted && belongs()) setResult({ token, ...data });
+      }).catch(() => {});
+    return () => request.abort();
+  }, [belongs, token]);
+  useEffect(() => probe(), [probe]);
+  const state = result?.token === token ? result : null;
+
+  async function refresh() {
+    if (!token || active.current === token || !belongs()) return;
+    active.current = token;
+    read.current?.abort();
+    setBusyToken(token);
+    try {
+      const { data } = await axios.post(`${endpoint}/refresh`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 60000 });
+      if (!belongs()) return;
+      setResult({ token, ...data });
+      if (["none", "closed", "successful"].includes(data.status)) onSettled?.(data);
+    } catch {
+      if (belongs()) setResult(current => ({ ...current, token, status: "unavailable", unresolved: true }));
+    } finally {
+      if (active.current === token) {
+        active.current = null;
+        setBusyToken(null);
+      }
+    }
+  }
+  function resume() {
+    if (state?.status === "open" && state.checkoutUrl && belongs()) window.location.assign(state.checkoutUrl);
+  }
+  return { state, refresh, resume, probe, busy: busyToken === token,
+    markUnresolved: () => { read.current?.abort(); setResult({ token, unresolved: true }); } };
+}

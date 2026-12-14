@@ -9,6 +9,7 @@ const offerUrl = API_BASE_URL + "/api/payments/intro-offer";
 const checkoutUrl = API_BASE_URL + "/api/payments/intro-checkout";
 const money = (minor, currency, minimumFractionDigits = 2) =>
   new Intl.NumberFormat("en", { style: "currency", currency, minimumFractionDigits }).format(minor / 100);
+const initialPrice = terms => money(terms.initialMinor, terms.currency, terms.role === "employer" ? 2 : 0);
 
 export function useIntroOffer(role, settings) {
   const owner = useIntroOwner(role);
@@ -29,13 +30,14 @@ export function useIntroOffer(role, settings) {
           ? Object.fromEntries(terms.filter(term => term?.authorization && term.role === role).map(term => [term.renewalPlan, term]))
           : {} });
       })
-      .catch(() => {});
+      .catch(() => { if (!request.signal.aborted) setResult({ token, options: {} }); });
     return () => request.abort();
   }, [token, role]);
 
   const options = token && token === result?.token ? result.options : {};
   return {
     options, role, token, blocked: settings?.blocked, signup: settings?.signup,
+    loading: Boolean(token && token !== result?.token),
     selected: selection?.token === token ? options[selection.plan] : null,
     open: (plan, button) => {
       trigger.current = button;
@@ -43,6 +45,7 @@ export function useIntroOffer(role, settings) {
     },
     restoreFocus: () => trigger.current?.focus(),
     close: () => setSelection(null),
+    initial: plan => initialPrice(options[plan]),
     monthly: plan => {
       const term = options[plan];
       return money(term.renewalMinor, term.currency);
@@ -54,7 +57,7 @@ export function IntroAction({ offer, plan }) {
   const terms = offer.options[plan];
   if (!terms) return null;
   const days = terms.introHours / 24;
-  const initial = money(terms.initialMinor, terms.currency, terms.version === "intro-bachs-sandbox-usd-v1" ? 2 : 0);
+  const initial = initialPrice(terms);
   const talent = offer.role === "talent";
   return <div className="space-y-2" onClick={event => event.stopPropagation()}>
     <p className="text-sm leading-snug text-blue-100">
@@ -68,12 +71,12 @@ export function IntroAction({ offer, plan }) {
   </div>;
 }
 
-export function IntroCheckout({ offer }) {
+export function IntroCheckout({ offer, expired, onExpired }) {
   if (!offer.selected) return null;
-  return <CheckoutDialog key={offer.selected.renewalPlan} offer={offer} terms={offer.selected} />;
+  return <CheckoutDialog key={offer.selected.renewalPlan} offer={offer} terms={offer.selected} expired={expired} onExpired={onExpired} />;
 }
 
-function CheckoutDialog({ offer, terms }) {
+function CheckoutDialog({ offer, terms, expired, onExpired }) {
   const [accepted, setAccepted] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -81,12 +84,12 @@ function CheckoutDialog({ offer, terms }) {
   const plan = talent ? "Public Listing" : employerPlanName(terms.renewalPlan);
   const days = terms.introHours / 24;
   const sandboxEmployer = terms.version === "intro-bachs-sandbox-usd-v1";
-  const initial = money(terms.initialMinor, terms.currency, sandboxEmployer ? 2 : 0);
+  const initial = initialPrice(terms);
   const monthly = money(terms.renewalMinor, terms.currency);
 
   async function begin(event) {
     event.preventDefault();
-    if (!accepted || pending || offer.blocked) return;
+    if (!accepted || pending || offer.blocked || expired) return;
     setPending(true);
     setError("");
     try {
@@ -97,6 +100,7 @@ function CheckoutDialog({ offer, terms }) {
       });
       const data = await response.json();
       if (!response.ok || !data.checkoutUrl) {
+        if (data.code === "INTRO_OFFER_EXPIRED") onExpired?.();
         setError(data.message || "The intro checkout is unavailable. Please try again.");
         return;
       }
@@ -117,7 +121,7 @@ function CheckoutDialog({ offer, terms }) {
             : `${initial} today for ${days} days of Platinum access. Then ${monthly}/month for ${plan} unless you cancel.`}
         </DialogDescription>
       </DialogHeader>
-      <form onSubmit={begin} className="space-y-3">
+      {expired ? <p role="status" className="text-sm text-gray-300">The offer has ended. Close this window to continue to standard checkout.</p> : <form onSubmit={begin} className="space-y-3">
         <label className="flex items-start gap-3 text-sm leading-relaxed text-gray-200">
           <input type="checkbox" required checked={accepted} onChange={event => setAccepted(event.target.checked)}
             className="mt-1 size-4 shrink-0 accent-blue-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300" />
@@ -128,7 +132,7 @@ function CheckoutDialog({ offer, terms }) {
           {pending ? "Opening checkout…" : talent ? "Continue to card setup" : sandboxEmployer ? "Review checkout" : "Continue to card checkout"}
         </button>
         {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-      </form>
+      </form>}
     </DialogContent>
   </Dialog>;
 }

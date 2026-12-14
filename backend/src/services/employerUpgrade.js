@@ -761,6 +761,7 @@ export async function completeEmployerUpgradeCheckout({
   paymentId,
   checkoutUrl,
   providerCheckoutId,
+  checkoutExpiresAt,
   uncertain = false,
 }) {
   return withSubscriptionLifecycleTransaction(
@@ -835,6 +836,7 @@ export async function completeEmployerUpgradeCheckout({
             ? "unconfirmed"
             : "initializing",
         ...(ready ? { checkoutUrl: savedCheckoutUrl } : {}),
+        ...(ready && checkoutExpiresAt ? { checkoutExpiresAt, checkoutCardOnly: true } : {}),
       };
 
       await payment.save({ session });

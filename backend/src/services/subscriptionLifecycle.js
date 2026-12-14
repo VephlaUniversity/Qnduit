@@ -73,7 +73,7 @@ export const subscriptionActivationFingerprint = fingerprint;
 // Call only under the account lifecycle transaction. A provider decline does
 // not close a hosted link. Use durable evidence rather than pendingPayment,
 // which is an activation pointer and can be cleared by cancellation.
-export async function hasUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session, exceptPaymentId }) {
+export async function findUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session, exceptPaymentId }) {
   const recognized = [
     { activationGeneration: { $type: "number" } },
     { "metadata.introRenewalRef": { $exists: true } },
@@ -82,7 +82,7 @@ export async function hasUnresolvedSubscriptionPayment({ role, accountId, Paymen
   const rejectedIntroPayments = await IntroOfferAttempt.distinct("payment", {
     role, account: accountId, status: "rejected",
   }).session(session);
-  const unsettled = await Payment.exists({
+  return Payment.findOne({
     [role]: accountId, provider: { $in: ["flutterwave", "bachs"] },
     _id: { $nin: rejectedIntroPayments, ...(exceptPaymentId ? { $ne: exceptPaymentId } : {}) },
     "metadata.collectionClosed": { $ne: true },
@@ -100,8 +100,12 @@ export async function hasUnresolvedSubscriptionPayment({ role, accountId, Paymen
         { status: "successful", activationOutcome: { $type: "string", $ne: "activated" } },
       ] },
     ],
-  }).session(session);
-  if (unsettled) return true;
+  }).sort({ createdAt: 1, _id: 1 }).session(session).lean();
+}
+
+export async function hasUnresolvedSubscriptionPayment(context) {
+  const { role, accountId, session, exceptPaymentId } = context;
+  if (await findUnresolvedSubscriptionPayment(context)) return true;
   if (role === "employer" && await Downgrade.exists({
     role, account: accountId, status: "awaiting_payment", "providerUpgrade.subscriptionId": { $exists: true },
   }).session(session)) return true;

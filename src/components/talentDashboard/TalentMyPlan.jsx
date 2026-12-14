@@ -1,3 +1,5 @@
+import PendingPaymentStatus from "../subscriptions/PendingPaymentStatus";
+import { usePendingPayment } from "../hooks/usePendingPayment";
 import IntroBillingPrice from "../subscriptions/IntroBillingPrice";
 import { useIntroOwner, useSignupIntro } from "../hooks/useSignupIntro";
 import TalentPublicProfileAccess from "../subscriptions/TalentPublicProfileAccess";
@@ -37,6 +39,7 @@ export const TalentMyPlan = () => {
   const token = browserSessions().find(owner => owner.actor === actor)?.token;
   const introOwner = useIntroOwner("talent");
   const intro = useSignupIntro("talent", introOwner, true, { signup: false, refresh });
+  const pendingPayment = usePendingPayment(introOwner, refresh);
   const setupRequest = useRef(null);
   const [settingUp, setSettingUp] = useState(false);
   useEffect(() => () => setupRequest.current?.abort(), [actor, token]);
@@ -133,6 +136,7 @@ export const TalentMyPlan = () => {
         </h1>
       </div>
 
+      <PendingPaymentStatus payment={pendingPayment} />
       {intro.notice && <p role="status" className="mb-5 text-sm text-gray-300">{intro.notice}</p>}
       {loading ? (
         <div className="py-12 flex items-center justify-center gap-2 text-gray-400">
