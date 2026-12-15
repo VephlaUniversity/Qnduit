@@ -14,7 +14,7 @@ import { PaginationBar } from "./PaginationBar";
 import { Modal } from "./Modal";
 import axios from "axios";
 import { API_BASE_URL } from "../utils/api";
-import { getJobStatus } from "../utils/jobDeadline";
+import { getJobStatus, jobDateKey } from "../utils/jobDeadline";
 
 import { formatAdminProfileDate } from "../utils/adminProfile";
 import { safeText } from "../utils/userMessage";
