@@ -10,6 +10,8 @@ export default function IntroBillingPrice({ billing, introActive, showRenewalPla
     <span className="ml-2 text-gray-300">
       {billing.phase === "intro" ? `for ${billing.introHours / 24} days` : "per month"}
     </span>
+    {billing.processingFeeMayApply && <p className="text-sm">Bachs may add a processing fee to each renewal.</p>}
+    {billing.requiresFreshConsent && <p className="text-sm">Renewal is paused until you accept updated billing terms.</p>}
     {billing.nextBillingAt && (introActive || billing.phase === "monthly") && <div className="mt-2 space-y-1 text-sm text-gray-300">
       {introActive && <p>{showRenewalPlan && <>Next plan: {employerPlanName(billing.renewalPlan)} · </>}
         Then {format(billing.renewalMinor)} {billing.currency} per month

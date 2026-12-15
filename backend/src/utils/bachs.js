@@ -95,6 +95,11 @@ export async function createBachsCustomer(payload, idempotencyKey) {
   return response.data;
 }
 
+export async function getBachsFeePreference() {
+  const { data } = await getBachsClient().get("/accounts/checkout/settings");
+  return data?.fee_preference;
+}
+
 export async function createBachsSavedCardCharge(payload, idempotencyKey) {
   const response = await getBachsClient().post("/charges", payload, {
     headers: { "Idempotency-Key": idempotencyKey },

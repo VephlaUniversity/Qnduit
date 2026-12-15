@@ -61,8 +61,8 @@ export function IntroAction({ offer, plan }) {
   const talent = offer.role === "talent";
   return <div className="space-y-2" onClick={event => event.stopPropagation()}>
     <p className="text-sm leading-snug text-blue-100">
-      {talent ? `Card setup costs ${initial} today. Then ${offer.monthly(plan)}/month after ${days} days unless you cancel.`
-        : `Get ${days} days of Platinum access for ${initial}`}
+      {talent ? terms.summary ?? `Card setup costs ${initial} today. Then ${offer.monthly(plan)}/month after ${days} days unless you cancel.`
+        : terms.summary ?? `Get ${days} days of Platinum access for ${initial}`}
     </p>
     <button type="button" disabled={offer.blocked} onClick={event => offer.open(plan, event.currentTarget)}
       className="min-h-11 w-full rounded-full border border-blue-400 bg-blue-700 px-4 py-2 text-sm font-semibold text-white enabled:hover:bg-blue-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 disabled:opacity-60">
@@ -73,7 +73,7 @@ export function IntroAction({ offer, plan }) {
 
 export function IntroCheckout({ offer, expired, onExpired }) {
   if (!offer.selected) return null;
-  return <CheckoutDialog key={offer.selected.renewalPlan} offer={offer} terms={offer.selected} expired={expired} onExpired={onExpired} />;
+  return <CheckoutDialog key={offer.selected.version + offer.selected.renewalPlan} offer={offer} terms={offer.selected} expired={expired} onExpired={onExpired} />;
 }
 
 function CheckoutDialog({ offer, terms, expired, onExpired }) {
@@ -83,7 +83,7 @@ function CheckoutDialog({ offer, terms, expired, onExpired }) {
   const talent = terms.role === "talent";
   const plan = talent ? "Public Listing" : employerPlanName(terms.renewalPlan);
   const days = terms.introHours / 24;
-  const sandboxEmployer = terms.version === "intro-bachs-sandbox-usd-v1";
+  const sandboxEmployer = ["intro-bachs-sandbox-usd-v1", "intro-bachs-sandbox-usd-v2"].includes(terms.version);
   const initial = initialPrice(terms);
   const monthly = money(terms.renewalMinor, terms.currency);
 
@@ -117,8 +117,8 @@ function CheckoutDialog({ offer, terms, expired, onExpired }) {
       <DialogHeader>
         <DialogTitle>{talent ? "Public Listing free trial" : `${plan} Intro checkout`}</DialogTitle>
         <DialogDescription className="text-gray-300">
-          {talent ? `${initial} today to set up your card for ${days} free days of Public Listing. Then ${monthly}/month unless you cancel.`
-            : `${initial} today for ${days} days of Platinum access. Then ${monthly}/month for ${plan} unless you cancel.`}
+          {terms.summary ?? (talent ? `${initial} today to set up your card for ${days} free days of Public Listing. Then ${monthly}/month unless you cancel.`
+            : `${initial} today for ${days} days of Platinum access. Then ${monthly}/month for ${plan} unless you cancel.`)}
         </DialogDescription>
       </DialogHeader>
       {expired ? <p role="status" className="text-sm text-gray-300">The offer has ended. Close this window to continue to standard checkout.</p> : <form onSubmit={begin} className="space-y-3">

@@ -9,7 +9,7 @@ import flutterwave from "../utils/flutterwave.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { flutterwaveLinkExpiry } from "./pendingPaymentGateway.js";
 import { requestFlutterwaveHostedCheckout } from "./discountCheckoutGateway.js";
-import { hasCurrentIntroConsent, hasLegacyTalentMonthlyConsent, introTermsFor, introVersion, revisedIntroVersions, bachsEmployerSandboxVersion } from "./introConsent.js";
+import { bachsTalentTerms, bachsTalentFeeVersions, hasCurrentIntroConsent, hasLegacyTalentMonthlyConsent, introTermsFor, introVersion, revisedIntroVersions, bachsEmployerVersions } from "./introConsent.js";
 import { introProvider, introMerchantFor, isIntroCheckoutUrl } from "./introProviders.js";
 import { introRenewalGatewayReady } from "./introRenewal.js";
 import { readPremiumOffer } from "./premiumOffer.js";
@@ -24,8 +24,9 @@ const fail = (status, code, message) => Object.assign(new Error(message), { stat
 
 // Merchant readiness is independent of the switches for accepting new checkouts.
 export function introMerchantReady(merchant, role, requiresCardSetup = role === "talent") {
-  return Object.hasOwn(payments, role) && merchant?.automaticRenewalConfirmed === true && merchant?.crossAccountIdentityConfirmed === true &&
-    typeof merchant.cardIdentity === "function" && Buffer.isBuffer(merchant.cardIdentityKey) && merchant.cardIdentityKey.length >= 32 &&
+  return Object.hasOwn(payments, role) && merchant?.automaticRenewalConfirmed === true &&
+    (merchant.provider === "bachs" || (merchant.crossAccountIdentityConfirmed === true &&
+      typeof merchant.cardIdentity === "function" && Buffer.isBuffer(merchant.cardIdentityKey) && merchant.cardIdentityKey.length >= 32)) &&
     introRenewalGatewayReady(merchant.renewals) &&
     (merchant.provider === "bachs"
       ? typeof merchant.checkout?.start === "function" && typeof merchant.checkout?.verify === "function" &&
@@ -65,7 +66,8 @@ export async function getIntroBilling(role, accountId, { subscription, payment }
 
   const legacyPaid = role === "talent" && payment.type === "subscription_renewal" &&
     hasLegacyTalentMonthlyConsent(attempt.consent);
-  const requiresFreshConsent = !legacyPaid && !hasCurrentIntroConsent(attempt.consent, role);
+  const requiresFreshConsent = Boolean(attempt.renewal?.consentRequiredAt) ||
+    (!legacyPaid && !hasCurrentIntroConsent(attempt.consent, role));
   return {
     phase: payment.type === "subscription_intro" ? "intro" : "monthly",
     priceMinor,
@@ -74,9 +76,15 @@ export async function getIntroBilling(role, accountId, { subscription, payment }
     renewalMinor: attempt.consent.renewalMinor,
     renewalPlan: attempt.consent.renewalPlan ?? subscription.plan,
     requiresFreshConsent,
+    processingFeeMayApply: bachsTalentFeeVersions.includes(attempt.consent.version),
     nextBillingAt: !requiresFreshConsent && !subscription.cancelAtPeriodEnd && !subscription.endedAt && !attempt.renewal?.stoppedAt
       ? attempt.renewal?.dueAt ?? null : null,
   };
+}
+
+function talentTerms(merchant) {
+  return merchant.provider === "bachs" && !merchant.nativeTalentProductId
+    ? bachsTalentTerms() : introTermsFor("talent", "public");
 }
 
 export async function getIntroOffer({ role, accountId, merchant }) {
@@ -86,7 +94,7 @@ export async function getIntroOffer({ role, accountId, merchant }) {
   const evidence = await loadSubscriptionEvidence({ accountId, role });
   const available = await isEligible({ role, Payment: payments[role], evidence, now: new Date() });
   if (!available) return { available };
-  return role === "talent" ? { available, terms: introTermsFor(role, "public"), plan: "public" } :
+  return role === "talent" ? { available, terms: talentTerms(merchant), plan: "public" } :
     { available, plan: "platinum", renewalOptions: merchant.nativeEmployerProducts
       ? Object.keys(EMPLOYER_PLANS).filter(plan => Object.hasOwn(merchant.nativeEmployerProducts, plan))
         .map(plan => introTermsFor(role, plan, true))
@@ -100,7 +108,8 @@ export async function startIntroCheckout({ role, accountId, merchant, accepted, 
   const nativeEmployer = role === "employer" && provider === "bachs" && merchant.nativeEmployerProducts;
   const employerProduct = typeof renewalPlan === "string" && nativeEmployer && Object.hasOwn(nativeEmployer, renewalPlan)
     ? nativeEmployer[renewalPlan] : undefined;
-  const terms = nativeEmployer && !employerProduct ? null : introTermsFor(role, renewalPlan, Boolean(nativeEmployer));
+  const terms = role === "talent" && renewalPlan === "public" ? talentTerms(merchant)
+    : nativeEmployer && !employerProduct ? null : introTermsFor(role, renewalPlan, Boolean(nativeEmployer));
   const nativeProduct = employerProduct || (role === "talent" ? merchant.nativeTalentProductId : undefined);
   if (!terms) throw fail(400, "PLAN_REQUIRED", "Select a valid renewal plan.");
   if (accepted !== true || termsVersion !== terms.version) {
@@ -246,7 +255,7 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
   const verifiedAt = new Date();
   const collected = Number(transaction.amount) > 0;
   const sandboxEmployer = role === "employer" && provider === "bachs" && owner.bachsTrialProductId &&
-    owner.consent?.version === bachsEmployerSandboxVersion;
+    bachsEmployerVersions.includes(owner.consent?.version);
   const revised = revisedIntroVersions.includes(owner.consent?.version) || sandboxEmployer;
   const base = usdMinorUnits(transaction.amount);
   const total = usdMinorUnits(transaction.charged_amount ?? transaction.amount);
@@ -257,7 +266,9 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
       owner.checkoutQuote.feeMinor === transaction.processingFeeMinor && owner.checkoutQuote.totalMinor === total
       : total === base && base === (revised ? owner.consent.initialMinor : 99)) &&
     (!revised || role !== "talent" || verifiedSetup);
-  const digest = exact && revised ? cardDigest(merchant, transaction, role) : null;
+  // Bachs claims the account through the serialized redeemed attempt. Flutterwave also claims the card.
+  const claimCard = provider !== "bachs";
+  const digest = claimCard && exact && revised ? cardDigest(merchant, transaction, role) : null;
   function settle() {
     return withSubscriptionLifecycleTransaction(role, owner.account, async context => {
       const { account, Payment, session, state } = context;
@@ -280,12 +291,13 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
       if (!exact || Boolean(attempt.bachsTrialProductId) !== Boolean(transaction.nativeTrial)) outcome = "intro_verification_mismatch";
       else if (!hasCurrentIntroConsent(attempt.consent, role)) outcome = "intro_terms_superseded";
       else if (provider === "bachs" && (!transaction.agreement?.customerId || !transaction.agreement?.paymentMethodId)) outcome = "intro_card_agreement_unavailable";
-      else if (!digest) outcome = "intro_card_identity_unavailable";
+      else if (!claimCard && (!revised || !introMerchantReady(merchant, role))) outcome = "intro_merchant_unavailable";
+      else if (claimCard && !digest) outcome = "intro_card_identity_unavailable";
       else if (!checkoutStates.includes(attempt.status) || payment.plan !== attempt.consent.trialPlan ||
                usdMinorUnits(payment.amount) !== attempt.consent.initialMinor ||
                payment.activationGeneration !== state.generation || String(state.pendingPayment) !== String(payment._id) ||
                !await isEligible({ ...context, role, now: verifiedAt })) outcome = "intro_ineligible_at_verification";
-      else if (await IntroCardRedemption.exists({ _id: digest }).session(session)) outcome = "intro_card_already_redeemed";
+      else if (claimCard && await IntroCardRedemption.exists({ _id: digest }).session(session)) outcome = "intro_card_already_redeemed";
       if (collected) await retainVerifiedSubscriptionCharge(sandboxEmployer ? { ...transaction, amount: transaction.charged_amount } : transaction, { ...ownership, outcome }, session, true);
       const activated = outcome === "intro_activated";
       payment.set({ status: "successful", activationOutcome: activated ? "activated" : outcome,
@@ -304,13 +316,15 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
       attempt.set({ status: activated ? "redeemed" : "reconciliation", transactionId: id, outcome,
         ...(activated ? { redeemedAt: verifiedAt, ...(transaction.agreement && { agreement: transaction.agreement }) } : {}) });
 
-      if (activated) {
+      if (activated && claimCard) {
         try {
           await IntroCardRedemption.create([{ _id: digest, attempt: txRef }], { session });
         } catch (error) {
           if (error.code === 11000) throw fail(409, "CARD_CLAIM_RACE", "Card redemption was claimed concurrently.");
           throw error;
         }
+      }
+      if (activated) {
         const native = transaction.nativeTrial;
         const introExpiresAt = native?.end ?? new Date(verifiedAt.getTime() + attempt.consent.introHours * 60 * 60 * 1000);
         await writeSubscriptionPeriod({
@@ -438,7 +452,7 @@ async function verifySignupIntro(attempt, id, merchant) {
 export async function signupIntroReturn({ role, txRef, transactionId, checkoutId, cancelled, merchant }) {
   if (typeof txRef !== "string" || !signupRef.test(txRef)) return null;
   const attempt = await IntroOfferAttempt.findOne({ _id: txRef, role }).lean();
-  const revised = [...revisedIntroVersions, bachsEmployerSandboxVersion].includes(attempt?.consent?.version);
+  const revised = [...revisedIntroVersions, ...bachsEmployerVersions].includes(attempt?.consent?.version);
   if (!attempt || (!attempt.signup && !revised)) return null;
   const bachs = introProvider(attempt) === "bachs";
   const hasId = bachs ? typeof checkoutId === "string" && Boolean(checkoutId) : typeof transactionId === "string" && providerId.test(transactionId);
@@ -466,7 +480,7 @@ export async function signupIntroReturn({ role, txRef, transactionId, checkoutId
 export async function getSignupIntroStatus({ role, accountId, txRef, merchant }) {
   if (typeof txRef !== "string" || !signupRef.test(txRef)) return null;
   const filter = { _id: txRef, role, account: accountId,
-    $or: [{ signup: true }, { "consent.version": { $in: [...revisedIntroVersions, bachsEmployerSandboxVersion] } }],
+    $or: [{ signup: true }, { "consent.version": { $in: [...revisedIntroVersions, ...bachsEmployerVersions] } }],
   };
   let attempt = await IntroOfferAttempt.findOne(filter).lean();
   if (!attempt) return null;

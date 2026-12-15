@@ -1,4 +1,4 @@
-import { introVersion, employerIntroVersion, revisedIntroVersions, bachsEmployerSandboxVersion } from "./introConsent.js";
+import { bachsTalentFeeVersions, introVersion, employerIntroVersion, revisedIntroVersions, bachsEmployerVersions } from "./introConsent.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import Talent from "../models/Talent.js";
@@ -110,11 +110,13 @@ export function subscriptionStatusFromEvidence({ account, subscription, payment,
       role === "employer" && usdMinorUnits(payment.amount) === 100 &&
       payment.metadata?.introTermsVersion === employerIntroVersion ||
       role === "employer" && subscription.provider === "bachs" && usdMinorUnits(payment.amount) === 100 &&
-      payment.metadata?.introTermsVersion === bachsEmployerSandboxVersion &&
+      bachsEmployerVersions.includes(payment.metadata?.introTermsVersion) &&
       Number.isInteger(payment.metadata.processingFeeMinor) && payment.metadata.processingFeeMinor >= 0 &&
       payment.metadata.verifiedGrossMinor === 100 + payment.metadata.processingFeeMinor ||
       role === "talent" && usdMinorUnits(payment.amount) === 0 &&
-      payment.metadata?.introTermsVersion === introVersion && payment.metadata.introCardSetupVerified === true);
+      payment.metadata?.introCardSetupVerified === true &&
+      (payment.metadata.introTermsVersion === introVersion ||
+        subscription.provider === "bachs" && bachsTalentFeeVersions.includes(payment.metadata.introTermsVersion)));
   const cancelled = ["canceled", "cancelled"].includes(subscription?.status);
   const endsAtIntroExpiry = verifiedIntro && cancelled && subscription.cancelAtPeriodEnd === true && !subscription.endedAt;
   const graceEnd = dateValue(subscription?.graceEndsAt);
