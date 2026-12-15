@@ -348,7 +348,7 @@ const TalentCustomDomain = () => {
         </div>
       ) : (
         <div className="space-y-6">
-          {!eligible && !domain ? (
+          {!eligible ? (
             <section className="rounded-lg border border-white/5 bg-[#1A1A1E] p-6">
               <div className="mb-4 flex items-center gap-3">
                 <ShieldCheck className="h-6 w-6 text-blue-400" />
