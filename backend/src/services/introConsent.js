@@ -3,9 +3,31 @@ import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 
 export const introVersion = "intro-usd-v3";
 export const employerIntroVersion = "intro-employer-usd-v4";
-export const bachsEmployerSandboxVersion = "intro-bachs-sandbox-usd-v1";
+const previousBachsEmployerVersion = "intro-bachs-sandbox-usd-v1";
+export const bachsEmployerSandboxVersion = "intro-bachs-sandbox-usd-v2";
+export const bachsEmployerVersions = [previousBachsEmployerVersion, bachsEmployerSandboxVersion];
+const renewalFeeDisclosure = "Bachs may add a processing fee to each renewal.";
 
-export const revisedIntroVersions = [introVersion, employerIntroVersion];
+const previousBachsTalentVersion = "intro-bachs-talent-usd-v1";
+export const bachsTalentFeeVersion = "intro-bachs-talent-usd-v2";
+export const bachsTalentFeeVersions = [previousBachsTalentVersion, bachsTalentFeeVersion];
+export const revisedIntroVersions = [introVersion, employerIntroVersion, ...bachsTalentFeeVersions];
+
+export function bachsTalentTerms(version = bachsTalentFeeVersion) {
+  const terms = introTermsFor("talent", "public");
+  if (version === bachsTalentFeeVersion) {
+    return {
+      ...terms, version,
+      summary: `Free for ${terms.introHours / 24} days, then $${(terms.renewalMinor / 100).toFixed(2)} USD per month.`,
+      authorization: renewalFeeDisclosure,
+    };
+  }
+  // Keep the exact text previously accepted by existing subscribers.
+  return {
+    ...terms, version: previousBachsTalentVersion,
+    authorization: `I authorize $${(terms.renewalMinor / 100).toFixed(2)} USD plus any Bachs processing fee charged to me when the 2-day free trial ends and every month after that until I cancel. The processing fee may vary.`,
+  };
+}
 
 export function introTermsFor(role, renewalPlan, bachsEmployerSandbox = false) {
   if (typeof renewalPlan !== "string") return null;
@@ -15,12 +37,18 @@ export function introTermsFor(role, renewalPlan, bachsEmployerSandbox = false) {
   if (!talent && !plan) return null;
   const renewalMinor = talent ? 199 : usdMinorUnits(plan.amount);
   const price = (renewalMinor / 100).toFixed(2);
-  const tier = talent ? "" : ` for ${renewalPlan[0].toUpperCase()}${renewalPlan.slice(1)}`;
-  return {
+  const planName = renewalPlan[0].toUpperCase() + renewalPlan.slice(1);
+  const tier = talent ? "" : ` for ${planName}`;
+  const terms = {
     version: bachsEmployerSandbox ? bachsEmployerSandboxVersion : talent ? introVersion : employerIntroVersion, role, renewalPlan, trialPlan: talent ? "public" : "platinum",
     currency: "USD", initialMinor: talent ? 0 : 100, renewalMinor, introHours: 48, interval: "monthly",
     authorization: `I authorize a $${price} USD charge${tier} when the 2-day ${talent ? "free trial" : "intro"} ends and every month after that until I cancel.`,
   };
+  if (bachsEmployerSandbox && plan) {
+    terms.summary = `Platinum for ${terms.introHours / 24} days at $${(terms.initialMinor / 100).toFixed(2)} USD, then ${planName} at $${price} USD per month.`;
+    terms.authorization = renewalFeeDisclosure;
+  }
+  return terms;
 }
 
 const legacyTalentTerms = Object.freeze({
@@ -35,8 +63,13 @@ export function hasLegacyTalentMonthlyConsent(consent) {
 }
 
 export function hasCurrentIntroConsent(consent, role) {
-  const terms = introTermsFor(role, consent?.renewalPlan, role === "employer" && consent?.version === bachsEmployerSandboxVersion);
+  const terms = role === "talent" && bachsTalentFeeVersions.includes(consent?.version)
+    ? bachsTalentTerms(consent.version)
+    : introTermsFor(role, consent?.renewalPlan, role === "employer" && consent?.version === bachsEmployerSandboxVersion);
   // Validate previously issued Employer checkouts against their original terms.
+  if (terms && role === "employer" && consent.version === previousBachsEmployerVersion) {
+    terms.version = previousBachsEmployerVersion;
+  }
   if (terms && role === "employer" && consent.version === introVersion) {
     terms.version = introVersion;
     terms.initialMinor = 99;

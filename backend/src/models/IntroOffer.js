@@ -24,6 +24,7 @@ const attempt = new mongoose.Schema({
     renewalMinor: Number,
     introHours: Number,
     interval: String,
+    summary: String,
     authorization: String,
   },
   status: { type: String, enum: ["initializing", "ready", "rejected", "unconfirmed", "redeemed", "reconciliation"], required: true },

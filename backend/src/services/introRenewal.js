@@ -1,8 +1,8 @@
 import { cancelBachsTrialSubscription } from "../utils/bachs.js";
 import { randomUUID } from "node:crypto";
-import { hasCurrentIntroConsent, hasLegacyTalentMonthlyConsent, introVersion, revisedIntroVersions } from "./introConsent.js";
+import { bachsTalentFeeVersions, hasCurrentIntroConsent, hasLegacyTalentMonthlyConsent, introVersion, revisedIntroVersions } from "./introConsent.js";
 import { IntroOfferAttempt } from "../models/IntroOffer.js";
-import { SubscriptionLifecycle } from "../models/SubscriptionLifecycle.js";
+import { SubscriptionLifecycle, SubscriptionProviderEvent } from "../models/SubscriptionLifecycle.js";
 import { introProvider, introMerchantFor } from "./introProviders.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import {
@@ -62,7 +62,7 @@ function stop(schedule, now) {
 
 // Reserve and make the last cancellation check in the same lifecycle transaction.
 // A committed dispatch is in flight. Replays can look it up, never submit it again.
-async function claim(offer, now) {
+async function claim(offer, now, feePreference) {
   return withOffer(offer, async context => {
     const { offer: current, subscription, session, Payment } = context;
     const schedule = current.renewal;
@@ -74,7 +74,12 @@ async function claim(offer, now) {
     }
     const legacyPaid = current.role === "talent" && !subscription.introExpiresAt &&
       hasLegacyTalentMonthlyConsent(current.consent);
-    if (!legacyPaid && !hasCurrentIntroConsent(current.consent, current.role)) {
+    const exactOnly = current.role === "talent" && introProvider(current) === "bachs" &&
+      !bachsTalentFeeVersions.includes(current.consent.version);
+    // Never use a later charge mismatch as the first check of the customer's authorization.
+    if (exactOnly && !["org_pays", "customer_pays"].includes(feePreference)) return;
+    if ((exactOnly && feePreference !== "org_pays") ||
+        (!legacyPaid && !hasCurrentIntroConsent(current.consent, current.role))) {
       schedule.consentRequiredAt = now;
       await current.save({ session });
       return;
@@ -92,9 +97,23 @@ async function claim(offer, now) {
     schedule.dueAt = undefined;
     await current.save({ session });
     return { txRef, role: current.role, sourceTransactionId: current.transactionId, agreement: current.agreement?.toObject(),
-      sourceKind: current.consent.version === introVersion && current.role === "talent" ? "card_setup" : "payment",
+      sourceKind: current.role === "talent" && [introVersion, ...bachsTalentFeeVersions].includes(current.consent.version) ? "card_setup" : "payment",
       amount: renewalMinor / 100, currency };
   });
+}
+
+// Only events persisted by the signature-verifying Bachs webhook may establish fee ownership.
+// Saved-card events can omit reference. The authenticated payment lookup always supplies it.
+export function matchesCustomerFee(data, transaction, baseMinor) {
+  const gross = usdMinorUnits(transaction.amount);
+  const fee = transaction.processingFeeMinor;
+  return Number.isSafeInteger(fee) && fee > 0 && gross !== null && gross - fee === baseMinor &&
+    data?.charge_id === transaction.id && !data.checkout_id &&
+    (data.reference == null || data.reference === transaction.tx_ref) &&
+    data.status === "SUCCEEDED" && data.currency === currency && usdMinorUnits(data.amount) === gross &&
+    data.fee_bearer === "customer" && data.processing_fee_currency === currency &&
+    usdMinorUnits(data.processing_fee) === fee && data.settlement_currency === currency &&
+    usdMinorUnits(data.settlement_amount) === baseMinor;
 }
 
 export async function settleVerifiedIntroRenewal({ role, paymentId, offerRef, transaction, gateway, now = new Date() }) {
@@ -119,9 +138,29 @@ export async function settleVerifiedIntroRenewal({ role, paymentId, offerRef, tr
     const revised = revisedIntroVersions.includes(offer.consent?.version);
     const expectedMinor = revised ? offer.consent.renewalMinor : legacyRenewalMinor;
     const expectedPlan = revised ? offer.consent.renewalPlan : eligiblePlans[role];
-    const exact = transaction.currency === currency && payment.currency === currency &&
-      usdMinorUnits(transaction.charged_amount ?? transaction.amount) === expectedMinor &&
-      usdMinorUnits(transaction.amount) === expectedMinor && usdMinorUnits(payment.amount) === expectedMinor &&
+    const bachsTalent = payment.provider === "bachs" && role === "talent";
+    const gross = usdMinorUnits(transaction.amount);
+    const boundId = payment.metadata.providerChargeId;
+    const linked = !bachsTalent || ((!boundId || id === boundId) && !transaction.checkoutId);
+    const fullAmount = gross !== null && usdMinorUnits(transaction.charged_amount ?? transaction.amount) === gross;
+    let customerFee = false;
+    if (bachsTalent && successful && linked && fullAmount && transaction.currency === currency &&
+        bachsTalentFeeVersions.includes(offer.consent.version) && gross > expectedMinor &&
+        gross - expectedMinor === transaction.processingFeeMinor && payment.status === "pending" &&
+        schedule.pendingRef === payment.txRef) {
+      const events = await SubscriptionProviderEvent.find({
+        provider: "bachs", eventType: "collection.succeeded", "payload.data.charge_id": id,
+      }).select("payload.data").session(session).lean();
+      // Polling can see the successful receipt before Bachs delivers its signed collection.
+      // Keep the original pending reference for reconciliation, never resubmit it.
+      if (!events.length && now - payment.createdAt < 10 * poll) {
+        return { activated: false, reason: "intro_renewal_awaiting_fee_evidence" };
+      }
+      customerFee = events.length > 0 && events.every(event =>
+        matchesCustomerFee(event.payload.data, transaction, expectedMinor));
+    }
+    const exact = linked && fullAmount && (gross === expectedMinor || customerFee) &&
+      transaction.currency === currency && payment.currency === currency && usdMinorUnits(payment.amount) === expectedMinor &&
       payment.plan === expectedPlan && transaction.payment_type === "card";
     // An unmatched decline cannot license another charge. A matched reference
     // with a verified but incorrect collection is kept for manual review.
@@ -146,6 +185,10 @@ export async function settleVerifiedIntroRenewal({ role, paymentId, offerRef, tr
       status: successful ? "successful" : "failed", transactionId: id, activationOutcome: reason,
       ...(successful ? { paidAt: now, flwRef: transaction.flw_ref } : {}),
     });
+    if (activated && customerFee) {
+      payment.set("metadata.verifiedGrossMinor", gross);
+      payment.set("metadata.processingFeeMinor", transaction.processingFeeMinor);
+    }
     if (!successful) payment.set("metadata.collectionClosed", true);
     await payment.save({ session });
     schedule.pendingRef = undefined;
@@ -258,7 +301,10 @@ export async function runIntroRenewals({ gateway, gatewayForProvider = provider 
     if (!canDispatch(offer.role, revisedIntroVersions.includes(offer.consent?.version), provider)) continue;
     const selectedGateway = gatewayForProvider(provider);
     await processOffer(async () => {
-      const charge = await claim(offer, clock());
+      // Read the account preference before the transaction, never inside a retried transaction.
+      const exactOnly = provider === "bachs" && offer.role === "talent" && !bachsTalentFeeVersions.includes(offer.consent.version);
+      const preference = exactOnly ? await selectedGateway.getFeePreference?.() : undefined;
+      const charge = await claim(offer, clock(), preference);
       if (!charge) return;
       try {
         const result = await selectedGateway.submit(charge);

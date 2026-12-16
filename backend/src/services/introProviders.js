@@ -1,7 +1,7 @@
 import axios from "axios";
 import flutterwave from "../utils/flutterwave.js";
 import {
-  createBachsCheckoutSession, createBachsCustomer, createBachsSavedCardCharge, getBachsCheckoutSession, getBachsPayment, getBachsSubscription, findBachsSubscriptionsForCheckout,
+  createBachsCheckoutSession, createBachsCustomer, getBachsFeePreference, createBachsSavedCardCharge, getBachsCheckoutSession, getBachsPayment, getBachsSubscription, findBachsSubscriptionsForCheckout,
 } from "../utils/bachs.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { isFlutterwaveHostedCheckoutUrl } from "./discountCheckoutGateway.js";
@@ -21,6 +21,22 @@ export function isIntroCheckoutUrl(provider, value) {
   } catch { return false; }
 }
 
+// The receipt itemizes the fee. Only the signed collection identifies a customer surcharge.
+function processingFeeMinor(payment) {
+  const fees = payment.fees;
+  if (fees?.currency !== "USD" || !Array.isArray(fees.breakdown) || payment.merchant_bears_cost === true ||
+      payment.fee_paid_by === "platform") return null;
+  const fee = usdMinorUnits(fees.amount);
+  if (!fee || (payment.fee_usd != null && usdMinorUnits(payment.fee_usd) !== fee)) return null;
+  let total = 0;
+  for (const item of fees.breakdown) {
+    const amount = usdMinorUnits(item?.amount);
+    if (item?.type !== "processing" || amount === null) return null;
+    total += amount;
+  }
+  return total === fee ? fee : null;
+}
+
 function asBachsPayment(payment, id) {
   if (!payment || (payment.id ?? payment.payment_id) !== id || !payment.reference ||
       !["CARD", "USD_CARD"].includes(String(payment.payment_method).toUpperCase())) return null;
@@ -32,6 +48,7 @@ function asBachsPayment(payment, id) {
       (status === "failed" && usdMinorUnits(payment.amount_paid) !== 0)) return null;
   return {
     provider: "bachs", id, tx_ref: payment.reference, status: status === "succeeded" ? "successful" : "failed",
+    processingFeeMinor: processingFeeMinor(payment),
     currency: payment.currency, amount: payment.amount, checkoutId: payment.checkout_id, payment_type: "card", declineCode: payment.substatus,
   };
 }
@@ -42,16 +59,15 @@ export async function verifyBachsIntroPayment(id) {
 }
 
 // verifyAgreement must establish that the method was saved by this checkout,
-// belongs to the returned customer and has a confirmed cross-account identity.
+// and belongs to the customer bound to this attempt.
 export function createBachsIntroMerchant({
-  verifyAgreement, resolveChargeId, cardIdentityKey, automaticRenewalConfirmed,
-  noChargeCardSetupConfirmed, crossAccountIdentityConfirmed, nativeTalentProductId, nativeEmployerProducts, employerFeeProductId, isRetryableDecline = () => false,
+  verifyAgreement, resolveChargeId, automaticRenewalConfirmed,
+  noChargeCardSetupConfirmed, nativeTalentProductId, nativeEmployerProducts, employerFeeProductId, isRetryableDecline = () => false,
 }) {
   return {
-    provider: "bachs", cardIdentityKey, noChargeCardSetupConfirmed, crossAccountIdentityConfirmed, nativeTalentProductId,
+    provider: "bachs", noChargeCardSetupConfirmed, nativeTalentProductId,
     nativeEmployerProducts, employerFeeProductId,
     automaticRenewalConfirmed: automaticRenewalConfirmed === true && typeof verifyAgreement === "function",
-    cardIdentity: result => result.cardIdentity,
     checkout: {
       async start({ txRef, email, redirectUrl, terms, bindCustomer, bachsTrialProductId }) {
         if (terms.role === "employer" && bachsTrialProductId && employerFeeProductId) {
@@ -103,12 +119,12 @@ export function createBachsIntroMerchant({
         const agreement = await verifyAgreement({ checkout, payment, savedEvidence, attempt });
         if (agreement?.unavailable === true) return receipt;
         if (!agreement || agreement.customerId !== (checkout.customer?.customer_id ?? checkout.customer?.id) ||
-            !agreement.paymentMethodId || !agreement.cardIdentity) return null;
-        return { ...receipt, agreement: { customerId: agreement.customerId, paymentMethodId: agreement.paymentMethodId },
-          cardIdentity: agreement.cardIdentity };
+            !agreement.paymentMethodId) return null;
+        return { ...receipt, agreement: { customerId: agreement.customerId, paymentMethodId: agreement.paymentMethodId } };
       },
     },
     renewals: {
+      getFeePreference: getBachsFeePreference,
       async submit({ txRef, agreement, amount, currency }) {
         if (!agreement?.customerId || !agreement?.paymentMethodId) throw new Error("Missing verified Bachs agreement");
         const charge = await createBachsSavedCardCharge({
@@ -211,13 +227,13 @@ async function verifyBachsNativeSubscription({ checkout, attempt, verifyAgreemen
   if (end <= Date.now()) return blocked("subscription.trial_end");
   const agreement = await verifyAgreement({ checkout, attempt, savedEvidence });
   if (!agreement) return blocked("payment_method.saved linked to checkout customer");
-  if (agreement.unavailable || !agreement.cardIdentity) return blocked("payment_method.saved configured card fingerprint");
+  if (agreement.unavailable) return blocked("payment_method.saved ambiguous payment method");
   if (!agreement.paymentMethodId) return blocked("payment_method.saved.payment_method_id");
   return {
     provider: "bachs", status: "successful", id: checkout.checkout_id, tx_ref: checkout.reference,
     checkoutId: checkout.checkout_id, amount: 0, currency: "USD", payment_type: "card", ...receipt,
     agreement: { customerId: agreement.customerId, paymentMethodId: agreement.paymentMethodId },
-    cardIdentity: agreement.cardIdentity, nativeTrial: { subscriptionId, start: new Date(start), end: new Date(end) },
+    nativeTrial: { subscriptionId, start: new Date(start), end: new Date(end) },
   };
 }
 
