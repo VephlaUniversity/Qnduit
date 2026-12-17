@@ -16,6 +16,8 @@ export const AuthProvider = ({ children }) => {
     storage: localStorage, events: window,
     onChange(value) { setSnapshot(value); setIsLoading(false); },
     onEnd(scope, message) {
+      // Let the shared link resolve against the cleared session.
+      if (window.location.pathname.startsWith("/jobs/share/")) return;
       // Expiry of an unrelated role must not interrupt the active dashboard.
       const adminPage = window.location.pathname.startsWith("/admin-");
       if (scope === "admin" && !adminPage || scope === "user" && adminPage) return;
@@ -57,9 +59,9 @@ export const AuthProvider = ({ children }) => {
     return displayed && current?.user.userType === displayed.userType && String(current.user.id || current.user._id) === String(displayed.id || displayed._id) ? current.token : null;
   };
   const userToken = ownerToken("user"), adminToken = ownerToken("admin");
-  useAccountSession(snapshot.user);
+  const isCheckingSession = useAccountSession(snapshot.user);
   const value = {
-    ...snapshot, isLoading, isAdminLoading: isLoading,
+    ...snapshot, isLoading, isCheckingSession, isAdminLoading: isLoading,
     isAuthenticated: !!snapshot.user, isAdminAuthenticated: !!snapshot.adminUser,
     signIn, verifySignup, adminSignIn,
     signOut: async () => sessions.clear("user", userToken),

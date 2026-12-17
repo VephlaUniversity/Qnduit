@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "../utils/api";
 import { browserSessions, requestSafety } from "../utils/requestSafety";
@@ -6,6 +6,7 @@ import { startMessagePolling } from "../utils/messagePolling";
 
 // Reuse the existing visible/online polling lifecycle; no push transport exists.
 export function useAccountSession(user) {
+  const [checkedToken, setCheckedToken] = useState(null);
   const actor = user && `${user.userType}:${user.id || user._id}`;
   const token = browserSessions().find(owner => owner.actor === actor)?.token;
   useEffect(() => {
@@ -27,7 +28,11 @@ export function useAccountSession(user) {
         if (data.session.accountStatus === "suspended") requestSafety.note({ status: 403, data: { code: "ACCOUNT_SUSPENDED" } }, actor);
         // Resumption after suspension remains an explicit account-status check.
       },
-      onSuccess() {}, onError() {}, onUnauthorized() {},
+      // A transient failure leaves local auth intact. Definitive 401s are
+      // handled by requestSafety and clear the matching session.
+      onSuccess: () => setCheckedToken(token),
+      onError: () => setCheckedToken(token),
+      onUnauthorized: () => setCheckedToken(token),
     });
     loop.wake();
     const changed = () => { if (!current()) loop.stop(); };
@@ -39,4 +44,5 @@ export function useAccountSession(user) {
       window.removeEventListener("qnduit:polling-session-changed", changed);
     };
   }, [actor, token, user?.userType]);
+  return Boolean(token && token !== checkedToken);
 }

@@ -48,6 +48,7 @@ import TermsOfService from "./components/pages/TermsOfService";
 import PrivacyPolicy from "./components/pages/PrivacyPolicy";
 import Blog from "./components/pages/Blog";
 import BlogDetail from "./components/BlogDetails";
+import SharedJob from "./components/jobs/SharedJob";
 import JobDetails from "./components/pages/JobDetails";
 import { TalentResultsWrapper } from "./components/employerDashboard/TalentResultWarapper";
 import AdminDashboardLayout from "./components/adminDashboard/AdminDashboardLayout";
@@ -212,6 +213,7 @@ const AppContent = () => {
           <Route path="/find-talents" element={<TalentsSearchManager />} />
           <Route path="/feature-talents" element={<TalentDirectory />} />
           <Route path="/jobs" element={<JobManager />} />
+          <Route path="/jobs/share/:id" element={<SharedJob />} />
           <Route path="/jobs/:id" element={<JobDetails />} />
           <Route path="/external-apply/:source/:jobId" element={<ExternalApplicationLaunch key={location.key} />} />
           <Route
