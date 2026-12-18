@@ -1,3 +1,4 @@
+import { useAuth } from "../hooks/useAuth";
 import JobApplyAction from "../jobs/JobApplyAction";
 import { jobApplicationAction } from "../utils/jobApplicationAction";
 import { useState, useEffect } from "react";
@@ -47,11 +48,12 @@ const isEmployerSignedIn = () => {
   }
 };
 
-export const JobDetails = ({ jobId: propJobId, onBack }) => {
+export const JobDetails = () => {
   const { id: idParam } = useParams();
   // The address is <title>-<company>-<id>; the server only needs the id.
   const id = jobIdFromParam(idParam);
   const navigate = useNavigate();
+  const { user } = useAuth();
   const routeLocation = useLocation();
   const source = new URLSearchParams(routeLocation.search).get("source") || "employer";
   const sourceQuery = source === "employer" ? "" : `?source=${encodeURIComponent(source)}`;
@@ -147,7 +149,7 @@ export const JobDetails = ({ jobId: propJobId, onBack }) => {
   // Has this user already applied? Show "Applied"
   useEffect(() => {
     const token = localStorage.getItem("token");
-    if (!token) return;
+    if (!token || user?.userType !== "talent") return;
     let active = true;
     axios
       .get(`${API_BASE_URL}/api/applications/my-applications`, {
@@ -166,7 +168,7 @@ export const JobDetails = ({ jobId: propJobId, onBack }) => {
     return () => {
       active = false;
     };
-  }, [id, source, sourceQuery]);
+  }, [id, source, user]);
 
   // Filter similar jobs dynamically based on job type and location
   const similarJobs = relatedJobs;
@@ -216,9 +218,9 @@ export const JobDetails = ({ jobId: propJobId, onBack }) => {
     if (jobApplicationAction(job).kind !== "internal" || applying || applied) return;
     const token = localStorage.getItem("token");
 
-    if (!token) {
+    if (!user || !token) {
       toast.error("Please sign in to apply");
-      navigate("/signin");
+      navigate("/signin", { state: { internalApply: { id: job._id, source } } });
       return;
     }
 

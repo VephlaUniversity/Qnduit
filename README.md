@@ -1411,3 +1411,29 @@ Before deployment:
 Cloudinary raw CV direct-URL exposure remains a separate security follow-up for
 Medi. QNDUIT route authorization does not revoke public provider URLs or resolve
 provider-level CV privacy. No storage migration is included in EN500N.
+
+## ACP shared job links
+
+In Employer → My Jobs, **Copy job link** copies
+`<site-origin>/jobs/share/:id` for a published, unexpired employer job.
+The ID is the existing 24-character hexadecimal job ID. Changing the job title
+or company name leaves the copied link valid.
+
+The resolver waits for auth initialization and the initial account session
+check when present. It replaces the shared URL in browser history.
+
+| Visitor | Destination |
+| --- | --- |
+| Signed-in Talent | `/talent-dashboard/job-results/details/:id` |
+| Guest, expired session, Employer or Admin | `/jobs/:id`, then the public page's current title and company slug |
+
+Direct public links (including older slugs) and dashboard links keep their
+existing behavior. The details pages still enforce availability through the
+existing jobs API. A malformed shared ID shows an unavailable message.
+
+For internal Apply, guests go to sign-in with the job ID and source in router
+state. After Talent sign-in, the app validates the ID and source (employer or
+admin) and builds the dashboard path locally. On the dashboard, Apply Now opens
+the existing form with applicant details, saved CV choices and an optional
+cover letter. Only Submit application sends the application. Signed-in Talent can still apply directly on the public page.
+External Apply keeps its existing launch and sign-in flow.

@@ -5,6 +5,7 @@ import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import { resumePlanSelection } from "../utils/ResumePlanSelection";
 import { motion as Motion } from "framer-motion";
+import { internalApplyDestination } from "../utils/jobShare";
 import { externalApplyContinuation } from "../utils/externalApplicationLaunch";
 
 export const SignIn = () => {
@@ -17,10 +18,11 @@ export const SignIn = () => {
   const [showPassword, setShowPassword] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const { signIn, isAuthenticated, sessionMessage } = useAuth();
+  const { signIn, isAuthenticated, user, sessionMessage } = useAuth();
   // Capture before authentication/navigation can change router state. The
   // saved intent is validated by the continuation helper, never an arbitrary URL.
   const [continuation] = useState(() => externalApplyContinuation(location.state));
+  const internalDestination = internalApplyDestination(location.state?.internalApply, user);
   const redirected = useRef(false);
 
   const message = location.state?.message || sessionMessage;
@@ -33,13 +35,15 @@ export const SignIn = () => {
         navigate(continuation.to, { replace: true, state: { externalApplyIntentId: continuation.intentId } });
         return;
       }
+      if (internalDestination) {
+        navigate(internalDestination, { replace: true });
+        return;
+      }
       // Check if there's a pending plan selection to resume
       const hasPendingSelection = resumePlanSelection(navigate);
 
       // If no pending selection, redirect based on user type
       if (!hasPendingSelection) {
-        const storedUser = localStorage.getItem("user");
-        const user = storedUser ? JSON.parse(storedUser) : null;
         if (user?.userType === "talent") {
           navigate("/talent-dashboard");
         } else {
@@ -47,7 +51,7 @@ export const SignIn = () => {
         }
       }
     }
-  }, [isAuthenticated, navigate, continuation]);
+  }, [isAuthenticated, navigate, continuation, internalDestination, user]);
 
   const handleInputChange = (field, value) => {
     setFormData({ ...formData, [field]: value });

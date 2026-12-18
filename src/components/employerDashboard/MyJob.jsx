@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from "react";
-import { Search, Edit, Trash2, MapPin } from "lucide-react";
+import { toast } from "sonner";
+import { jobSharePath } from "../utils/jobShare";
+import { Link2, Search, Edit, Trash2, MapPin } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useEmployerJobs } from "../hooks/useEmployerJobs";
 import { formatJobDeadline, getJobStatus } from "../utils/jobDeadline";
@@ -10,6 +12,28 @@ const jobStatusColor = {
   Draft: "text-yellow-400",
   Closed: "text-gray-400",
 };
+
+function CopyJobLink({ job }) {
+  const path = jobSharePath(job);
+  if (!path) return null;
+
+  async function copy() {
+    const url = new URL(path, window.location.origin).href;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Job link copied");
+    } catch {
+      window.prompt("Copy job link", url);
+    }
+  }
+
+  return (
+    <button type="button" onClick={copy} title="Copy job link" aria-label="Copy job link"
+      className="p-2 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors">
+      <Link2 className="w-4 h-4" />
+    </button>
+  );
+}
 
 function JobStatusBadge({ job }) {
   const status = getJobStatus(job);
@@ -193,6 +217,7 @@ const MyJob = () => {
                     </td>
                     <td className="p-4">
                       <div className="flex items-center gap-2">
+                        <CopyJobLink job={job} />
                         <button
                           onClick={() => editJob(job)}
                           className="p-2 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors"
