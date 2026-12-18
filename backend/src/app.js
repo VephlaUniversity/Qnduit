@@ -34,9 +34,9 @@ import { createCustomDomainCorsOrigin } from "./middleware/customDomainCors.js";
 import cvRewriteRoutes from "./routes/cvRewriteRoutes.js";
 import premiumOfferRoutes from "./routes/premiumOfferRoutes.js";
 
-import {
+/* import {
   handleFlutterwaveWebhook,
-} from "./controllers/flutterwaveWebhookController.js";
+} from "./controllers/flutterwaveWebhookController.js"; */
 
 import {
   handleBachsWebhook,
@@ -114,10 +114,10 @@ app.use(morgan("dev", { skip: req => /^\/api\/talents\/unlisted(?:\/|$)/i.test(r
 app.use("/api", createApiRateLimits());
 
 // Flutter webhook
-app.post(
+/* app.post(
   "/api/payments/flutterwave/webhook",
   handleFlutterwaveWebhook
-);
+); */
 
 // Bachs webhook
 app.post(

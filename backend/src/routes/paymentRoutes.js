@@ -3,10 +3,10 @@ import express from "express";
 import {
   createCheckoutSession,
   getMySubscription,
-  talentFlutterwaveCallback,
+  // talentFlutterwaveCallback,
 
   createEmployerCheckoutSession,
-  employerFlutterwaveCallback,
+  // employerFlutterwaveCallback,
   getEmployerSubscription,
   employerPayLater
 } from "../controllers/paymentController.js";
@@ -108,10 +108,10 @@ router.get(
   getMySubscription
 );
 
-router.get(
+/* router.get(
   "/callback",
   talentFlutterwaveCallback
-);
+); */
 
 // Employers Routes
 
@@ -121,10 +121,10 @@ router.post(
   createEmployerCheckoutSession
 );
 
-router.get(
+/* router.get(
   "/employer/payment/callback",
   employerFlutterwaveCallback
-);
+); */
 
 router.get(
   "/employer/subscription",
