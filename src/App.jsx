@@ -77,6 +77,7 @@ import ExternalApplicationLaunch from "./components/jobs/ExternalApplicationLaun
 import PublicTalentPortfolioVersion from "./components/profiles/PublicTalentPortfolioVersion";
 import PublicTalentTestimonialRequest from "./components/profiles/PublicTalentTestimonialRequest";
 
+import AI from "./components/pages/AI";
 
 const AppContent = () => {
   const location = useLocation();
@@ -94,6 +95,7 @@ const AppContent = () => {
     "/contact",
     "/about-us",
     "/blog",
+    "/AI",
     "/privacy-policy",
     "/terms-of-service",
     "/testimonials",
@@ -205,6 +207,7 @@ const AppContent = () => {
           <Route path="/how-it-works" element={<HowItWorksSection />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/about-us" element={<About />} />
+          <Route path="/AI" element={<AI />} />
           <Route path="/blog" element={<Blog />} />
           <Route path="/blog/:id" element={<BlogDetail />} />
           <Route path="/privacy-policy" element={<PrivacyPolicy />} />

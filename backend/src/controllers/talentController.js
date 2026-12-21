@@ -676,20 +676,30 @@ export const listPublicTalents = async (req, res, next) => {
       ];
     }
 
-    // Apply the shared portfolio capability before pagination/counts. Keep every
-    // existing visibility filter and limit concurrent eligibility reads.
+    // Only include talents with a published public portfolio
+    // and an active subscription eligible for public profile access.
     const candidates = await Talent.find(filter).select("_id").lean();
     const eligibleIds = [];
+
     for (let offset = 0; offset < candidates.length; offset += 20) {
       const batch = candidates.slice(offset, offset + 20);
+
       const publications = await Promise.all(
         batch.map(row => resolveTalentPublication(row._id)),
       );
+
       batch.forEach((row, index) => {
-        if (publications[index].publicPortfolio.status === "published")
+        const publication = publications[index];
+
+        if (
+          publication?.publicPortfolio?.status === "published" &&
+          publication?.subscriptionStatus?.eligibility?.talentPublicProfile === true
+        ) {
           eligibleIds.push(row._id);
+        }
       });
     }
+
     filter._id = { $in: eligibleIds };
 
     const [total, talents] = await Promise.all([
