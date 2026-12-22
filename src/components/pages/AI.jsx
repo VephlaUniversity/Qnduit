@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Testimonials } from "../home/Testimonials";
 import { CTA } from "../home/CTA";
+import CvRewriteTrial from "../CvRewriteTrial";
 
 const steps = [
   [Upload, "Upload your CV", "Start with the CV you already have."],
@@ -448,9 +449,10 @@ export default function AI() {
           </p>
           <div
             id="cv-rewrite"
-            aria-hidden="true"
-            className="aspect-[1/2] scroll-mt-24 rounded-3xl bg-white md:aspect-[2.5/1]"
-          />
+            className="mx-auto mt-12 w-full max-w-5xl scroll-mt-24"
+            >
+            <CvRewriteTrial />
+          </div>
         </div>
       </section>
       <section className={wrap + " pb-16 pt-24 md:pt-36"}>

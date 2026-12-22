@@ -1,4 +1,3 @@
-
 import multer from "multer";
 import path from "node:path";
 
@@ -41,6 +40,13 @@ const trialCvUpload = multer({
 export function uploadCvRewriteTrialFile(req, res, next) {
   trialCvUpload(req, res, error => {
     if (error) {
+      console.error("[CV TRIAL UPLOAD ERROR]", {
+        name: error.name,
+        code: error.code,
+        message: error.message,
+        field: error.field,
+      });
+
       const tooLarge =
         error.code === "LIMIT_FILE_SIZE" ||
         error.statusCode === 413;
