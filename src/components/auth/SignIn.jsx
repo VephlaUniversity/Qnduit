@@ -1,3 +1,4 @@
+import { aiPlanSearch, aiPricing, isAiPlan } from "../utils/aiPlan";
 import React, { useState, useEffect, useRef } from "react";
 import { AuthHeader } from "./AuthHeader";
 import { ArrowLeft, LogIn, Eye, EyeOff } from "lucide-react";
@@ -23,6 +24,7 @@ export const SignIn = () => {
   // saved intent is validated by the continuation helper, never an arbitrary URL.
   const [continuation] = useState(() => externalApplyContinuation(location.state));
   const internalDestination = internalApplyDestination(location.state?.internalApply, user);
+  const aiPlan = isAiPlan(location);
   const redirected = useRef(false);
 
   const message = location.state?.message || sessionMessage;
@@ -39,6 +41,10 @@ export const SignIn = () => {
         navigate(internalDestination, { replace: true });
         return;
       }
+      if (aiPlan && user?.userType === "talent") {
+        navigate(aiPricing, { replace: true });
+        return;
+      }
       // Check if there's a pending plan selection to resume
       const hasPendingSelection = resumePlanSelection(navigate);
 
@@ -51,7 +57,7 @@ export const SignIn = () => {
         }
       }
     }
-  }, [isAuthenticated, navigate, continuation, internalDestination, user]);
+  }, [isAuthenticated, navigate, continuation, internalDestination, user, aiPlan]);
 
   const handleInputChange = (field, value) => {
     setFormData({ ...formData, [field]: value });
@@ -285,7 +291,7 @@ export const SignIn = () => {
             >
               Don't have an account?{" "}
               <Link
-                to="/talent-signup"
+                to={aiPlan ? "/talent-signup" + aiPlanSearch : "/talent-signup"}
                 className="text-blue-500 hover:text-blue-400"
               >
                 Sign up as Talent

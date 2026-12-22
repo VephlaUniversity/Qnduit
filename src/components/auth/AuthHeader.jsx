@@ -1,3 +1,4 @@
+import { aiPlanSearch, isAiPlan } from "../utils/aiPlan";
 import React from "react";
 import { Link, useLocation } from "react-router-dom";
 
@@ -5,6 +6,7 @@ export const AuthHeader = () => {
   const [isMenuOpen, setIsMenuOpen] = React.useState(false);
   const location = useLocation();
 
+  const planSearch = isAiPlan(location) ? aiPlanSearch : "";
   const isSignInPage = location.pathname === "/signin";
   const isTalentPage = location.pathname === "/talent-signup";
   const isEmployerPage = location.pathname === "/employer-signup";
@@ -26,7 +28,7 @@ export const AuthHeader = () => {
         {/* Desktop Navigation */}
         {isSignInPage ? (
           <Link
-            to="/talent-signup"
+            to={"/talent-signup" + planSearch}
             className="bg-white text-slate-900 px-6 py-2 rounded-full hover:bg-gray-100 transition-colors"
           >
             Create Account
@@ -34,7 +36,7 @@ export const AuthHeader = () => {
         ) : (
           <nav className="hidden md:flex space-x-8 items-center">
             <Link
-              to="/talent-signup"
+              to={"/talent-signup" + planSearch}
               className={`transition-colors ${
                 isTalentPage ? "text-white" : "text-gray-400 hover:text-white"
               }`}
@@ -50,7 +52,7 @@ export const AuthHeader = () => {
               Employers Sign Up
             </Link>
             <Link
-              to="/signin"
+              to={"/signin" + planSearch}
               className="bg-white text-slate-900 px-6 py-2 rounded-full hover:bg-gray-100 transition-colors"
             >
               Sign In
@@ -103,7 +105,7 @@ export const AuthHeader = () => {
         <div className="absolute left-0 right-0 top-full md:hidden backdrop-blur-sm shadow-lg z-50">
           <nav className="flex flex-col space-y-4 p-6">
             <Link
-              to="/talent-signup"
+              to={"/talent-signup" + planSearch}
               onClick={handleLinkClick}
               className={`transition-colors ${
                 isTalentPage ? "text-white" : "text-gray-400 hover:text-white"
@@ -121,7 +123,7 @@ export const AuthHeader = () => {
               Employers Sign Up
             </Link>
             <div className="pt-4 border-t border-gray-700">
-              <Link to="/signin" onClick={handleLinkClick}>
+              <Link to={"/signin" + planSearch} onClick={handleLinkClick}>
                 <button className="w-full bg-white text-slate-900 px-6 py-2 rounded-full hover:bg-gray-100 transition-colors">
                   Sign In
                 </button>

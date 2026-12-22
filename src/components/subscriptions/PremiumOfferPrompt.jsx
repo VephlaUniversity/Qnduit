@@ -1,3 +1,4 @@
+import { useIntroOffer } from "../hooks/useIntroOffer";
 import { useEffect, useId, useRef, useState } from "react";
 import axios from "axios";
 import { Lock } from "lucide-react";
@@ -7,7 +8,7 @@ import { API_BASE_URL } from "../utils/api";
 import { employerPlanName } from "../utils/employerSubscription";
 import { browserSessions } from "../utils/requestSafety";
 import { friendlyError } from "../utils/userMessage";
-import { IntroCheckout, useIntroOffer } from "./IntroOffer";
+import { IntroCheckout } from "./IntroOffer";
 
 const endpoint = `${API_BASE_URL}/api/premium-offer`;
 const offerChanged = "qnduit:premium-offer-changed";

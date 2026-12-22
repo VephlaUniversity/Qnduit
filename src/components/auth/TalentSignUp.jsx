@@ -1,3 +1,4 @@
+import { aiPricing, isAiPlan } from "../utils/aiPlan";
 import { clearSignupPlan, savedSignupOwner, saveSignupPlan, useSignupIntro } from "../hooks/useSignupIntro";
 import TalentSelect from "../talentDashboard/TalentSelect";
 import "./authEnter.css";
@@ -17,7 +18,7 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { toast } from "sonner";
 import ButtonSpinner from "../utils/ButtonSpinner";
@@ -32,6 +33,7 @@ const ROLE_GROUPS = TALENT_OPTION_GROUPS;
 
 export const TalentSignup = () => {
   const { busy, run } = useBusyAction();
+  const aiPlan = isAiPlan(useLocation());
   const [resumedOwner] = useState(() => savedSignupOwner("talent"));
   const [currentStep, setCurrentStep] = useState(resumedOwner ? 5 : 1);
   const [formData, setFormData] = useState({
@@ -49,7 +51,7 @@ export const TalentSignup = () => {
     resume: null,
     bio: "",
     linkedin: "",
-    selectedPlan: "",
+    selectedPlan: aiPlan ? "public" : "",
   });
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState({});
@@ -263,6 +265,11 @@ export const TalentSignup = () => {
       );
 
       if (response.data.success) {
+        if (aiPlan && signupSession()) {
+          clearSignupPlan("talent");
+          navigate(aiPricing, { replace: true });
+          return;
+        }
         saveSignupPlan("talent", signupSession());
         setCurrentStep(5);
       }
