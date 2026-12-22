@@ -14,7 +14,10 @@ const trialCvUpload = multer({
     fileSize: EDUCATION_MAX_BYTES,
     files: 1,
     fields: 1,
-    parts: 2,
+
+    // TEMPORARY DIAGNOSTIC: restore to 2 after identifying the issue.
+    parts: 5,
+
     fieldSize: 128 * 1024,
     fieldNameSize: 100,
   },
@@ -28,7 +31,10 @@ const trialCvUpload = multer({
       return callback(
         Object.assign(
           new Error("Only PDF and DOCX files are supported."),
-          { statusCode: 415, code: "UNSUPPORTED_CV_FORMAT" }
+          {
+            statusCode: 415,
+            code: "UNSUPPORTED_CV_FORMAT",
+          }
         )
       );
     }
@@ -45,6 +51,9 @@ export function uploadCvRewriteTrialFile(req, res, next) {
         code: error.code,
         message: error.message,
         field: error.field,
+        contentType: req.headers["content-type"],
+        contentLength: req.headers["content-length"],
+        receivedFields: Object.keys(req.body || {}),
       });
 
       const tooLarge =
@@ -88,6 +97,17 @@ export function uploadCvRewriteTrialFile(req, res, next) {
         message: "Provide a valid job description.",
       });
     }
+
+    // Log accepted multipart fields and file metadata.
+    console.log("[CV TRIAL UPLOAD ACCEPTED]", {
+      receivedFields: Object.keys(req.body || {}),
+      file: {
+        fieldname: req.file.fieldname,
+        originalname: req.file.originalname,
+        size: req.file.size,
+        mimetype: req.file.mimetype,
+      },
+    });
 
     next();
   });

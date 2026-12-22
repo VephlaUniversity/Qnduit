@@ -699,10 +699,27 @@ export default function CvRewriteTrial() {
 
       const form = new FormData();
 
-      form.append("cvFile", selectedFile);
-      form.append("job", JSON.stringify(job));
+        form.append("cvFile", selectedFile);
+        form.append("job", JSON.stringify(job));
 
-      return cvTrialRequest("/generate", {
+        // TEMPORARY DIAGNOSTIC: inspect the actual multipart fields.
+        const formEntries = [...form.entries()];
+
+        console.log(
+        "[CV TRIAL MULTIPART COUNT]",
+        formEntries.map(([key, value]) => ({
+            field: key,
+            type: value instanceof File ? "file" : "text",
+            name: value instanceof File ? value.name : undefined,
+        }))
+        );
+
+        console.log(
+        "[CV TRIAL MULTIPART TOTAL]",
+        formEntries.length
+        );
+
+        return cvTrialRequest("/generate", {
         method: "POST",
 
         headers: {
