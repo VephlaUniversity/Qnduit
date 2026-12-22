@@ -33,6 +33,7 @@ import talentCustomDomainRoutes from "./routes/talentCustomDomainRoutes.js";
 import { createCustomDomainCorsOrigin } from "./middleware/customDomainCors.js";
 import cvRewriteRoutes from "./routes/cvRewriteRoutes.js";
 import premiumOfferRoutes from "./routes/premiumOfferRoutes.js";
+import cvRewriteTrialRoutes from "./routes/cvRewriteTrialRoutes.js";
 
 /* import {
   handleFlutterwaveWebhook,
@@ -95,7 +96,14 @@ app.use(
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "If-Match"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "If-Match",
+      "Idempotency-Key",
+      "X-CSRF-Token",
+      "X-Turnstile-Token",
+    ],
     exposedHeaders: [
       "Retry-After",
       "RateLimit-Policy",
@@ -149,6 +157,7 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/talents/custom-domain", talentCustomDomainRoutes);
 app.use("/api/resume", resumeRoutes);
+app.use("/api/cv-rewrite/trial", cvRewriteTrialRoutes);
 app.use("/api/cv-rewrite", cvRewriteRoutes);
 app.use("/api/premium-offer", premiumOfferRoutes);
 

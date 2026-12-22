@@ -466,6 +466,151 @@ CV Rewrite requires a working OpenAI API configuration, access to the existing s
 
 | CV Rewrite | Verify that an eligible Talent can generate a tailored CV from an active saved Master CV, retrieve generation history, open a saved version, edit it with revision checking, and export it as PDF and DOCX. Confirm that an ineligible Talent is denied access and that the original Master CV remains unchanged. |
 
+# QNDUIT Anonymous AI CV Rewrite Trial
+
+## 1. Overview
+
+The anonymous CV Rewrite trial allows visitors to generate tailored CVs without creating an account.
+
+Each recognised device receives **2 AI generation attempts** under the `cv-rewrite-launch-v1` campaign.
+
+Features:
+- PDF and DOCX CV uploads (maximum 10 MB).
+- AI-powered CV tailoring using existing generation and evidence-validation services.
+- CV editing and PDF/DOCX export.
+- 24-hour generated-result availability.
+- Anonymous sessions with 30-day validity.
+- Device fingerprinting, Turnstile and server-side rate limiting.
+- MongoDB-backed atomic attempt enforcement.
+
+The anonymous implementation is separate from the existing authenticated CV Rewrite functionality.
+
+## 2. API Endpoints
+
+Base path: `/api/cv-rewrite/trial`
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/session` | Create or restore anonymous session |
+| GET | `/status` | Retrieve remaining trial attempts |
+| POST | `/generate` | Upload CV and generate tailored CV |
+| GET | `/attempts/:attemptId` | Check generation status |
+| GET | `/rewrites/:rewriteId` | Retrieve generated CV |
+| PATCH | `/rewrites/:rewriteId` | Edit generated CV |
+| GET | `/rewrites/:rewriteId/export/:format` | Export PDF or DOCX |
+
+### Generation request
+
+`POST /generate`
+
+Content type: `multipart/form-data`
+
+Required headers:
+- `Idempotency-Key`
+- `X-CSRF-Token`
+- `X-Turnstile-Token`
+
+Request fields:
+
+| Field | Description |
+|---|---|
+| `cvFile` | PDF or DOCX file |
+| `job` | JSON string containing title, company and description |
+
+The backend validates the document, reserves an attempt atomically and generates the tailored CV.
+
+Replayed requests with the same idempotency key do not trigger another generation.
+
+## 3. Environment Variables
+
+### Backend (Railway)
+
+| Variable | Purpose |
+|---|---|
+| `CV_TRIAL_ALLOWED_ORIGINS` | Approved frontend origins |
+| `CV_TRIAL_TURNSTILE_SECRET` | Cloudflare Turnstile secret |
+| `CV_TRIAL_FINGERPRINT_SECRET` | Device fingerprint HMAC secret |
+| `CV_TRIAL_CSRF_SECRET` | CSRF token secret |
+| `CV_TRIAL_RATE_LIMIT_SECRET` | Rate-limit identifier HMAC secret |
+
+Generate separate secrets using:
+
+```bash
+openssl rand -hex 32
+```
+
+### Frontend
+
+```env
+VITE_CV_TRIAL_TURNSTILE_SITE_KEY=
+```
+
+### Existing environment dependencies
+
+- `CORS_ORIGINS`
+- `OPENAI_API_KEY`
+- `OPENAI_MODEL`
+- Existing MongoDB connection configuration.
+
+Never expose backend secrets through frontend environment variables.
+
+## 4. Trial Configuration
+
+Located in `config/cvRewriteTrial.js`.
+
+| Setting | Value |
+|---|---|
+| Campaign | `cv-rewrite-launch-v1` |
+| Maximum attempts | 2 |
+| Session lifetime | 30 days |
+| Generated CV retention | 24 hours |
+| Session cookie | `__Host-qnd_cv_trial` |
+
+Do not change the campaign identifier during normal deployments.
+
+## 5. Security Controls
+
+- HMAC-based device recognition.
+- Secure HTTP-only anonymous session cookies.
+- CSRF protection on state-changing requests.
+- Cloudflare Turnstile verification.
+- MongoDB-backed IP and subnet rate limits.
+- Atomic MongoDB trial-attempt reservation.
+- Idempotency and request replay protection.
+- Isolated PDF/DOCX parsing.
+- Temporary result ownership and expiry checks.
+- Private CV processing without Cloudinary uploads.
+
+Device fingerprinting is probabilistic and cannot guarantee one allowance per human.
+
+## 6. Database Models
+
+| Model | Responsibility |
+|---|---|
+| `CvRewriteTrial` | Device identity and allowance |
+| `CvRewriteTrialSession` | Anonymous sessions |
+| `CvRewriteTrialAttempt` | Generation attempts and idempotency |
+| `CvRewriteTrialRateLimit` | IP/subnet rate limits |
+| `AnonymousCvRewrite` | Generated CV results |
+
+Create all required unique and TTL indexes through a controlled database migration.
+
+MongoDB transactions must be supported.
+
+## 7. Deployment Notes
+
+Before enabling the trial:
+
+- Configure Railway secrets and Cloudflare Turnstile.
+- Verify trusted client IP handling through Railway.
+- Create database indexes and verify transactions.
+- Test concurrent requests and duplicate idempotency keys.
+- Verify session cookies across frontend/API domains.
+- Test result ownership, expiration and exports.
+- Confirm existing authenticated CV Rewrite functionality remains unaffected.
+
+**Important:** Trial allowances are enforced per recognised device, not guaranteed per individual. Network controls and Turnstile provide additional abuse protection.
+
 ## Talent Testimonials & Credentials
 
 Allows Talent users with an active paid subscription to collect professional testimonials and showcase certifications, awards, and achievements on their public portfolios.

@@ -52,9 +52,13 @@ export const educationError = code =>
   );
 
 let active = 0;
+let trialActive = 0;
+
+const STANDARD_PARSER_CAPACITY = 2;
+const TRIAL_PARSER_CAPACITY = 1;
 
 
-export async function parseCvDocument(file, { signal } = {}) {
+export async function parseCvDocument(file, { signal, pool = "standard" } = {}) {
   const extension = path
     .extname(file?.originalname || "")
     .toLowerCase();
@@ -87,8 +91,24 @@ export async function parseCvDocument(file, { signal } = {}) {
     throw educationError("ISOLATION_UNAVAILABLE");
   }
 
-  if (active >= 2) {
-    throw educationError("BUSY");
+  if (!["standard", "trial"].includes(pool)) {
+    throw new TypeError("Invalid CV parser pool.");
+  }
+
+  const usingTrialPool = pool === "trial";
+
+  if (usingTrialPool) {
+    if (trialActive >= TRIAL_PARSER_CAPACITY) {
+      throw educationError("BUSY");
+    }
+
+    trialActive++;
+  } else {
+    if (active >= STANDARD_PARSER_CAPACITY) {
+      throw educationError("BUSY");
+    }
+
+    active++;
   }
 
   active++;
@@ -264,8 +284,20 @@ export async function parseCvDocument(file, { signal } = {}) {
 
     return result;
   } finally {
-    active--;
+    if (usingTrialPool) {
+      trialActive--;
+    } else {
+      active--;
+    }
   }
+}
+
+// Trial Wrapper
+export function parseCvRewriteTrialDocument(file, options = {}) {
+  return parseCvDocument(file, {
+    ...options,
+    pool: "trial",
+  });
 }
 
 export async function extractEducation(file, options = {}) {

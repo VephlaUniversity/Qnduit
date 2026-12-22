@@ -55,7 +55,7 @@ export const Header = () => {
     { to: "/employers", label: "For Employers" },
     { to: "/pricing", label: "Pricing" },
     { to: "/about-us", label: "About Us" },
-    { to: "/blog", label: "Blog" },
+    // { to: "/blog", label: "Blog" },
     { to: "/AI", label: "AI" },
   ];
 
