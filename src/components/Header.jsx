@@ -1,7 +1,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion as Motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "./hooks/useAuth";
 import { ChevronRight, LayoutDashboardIcon, X } from "lucide-react";
 
@@ -72,14 +72,14 @@ export const Header = () => {
       }`}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 md:py-5">
-        <motion.div
+        <Motion.div
           className="flex justify-between items-center"
           variants={staggerContainer}
           initial="initial"
           animate="animate"
         >
           {/* Logo */}
-          <motion.div
+          <Motion.div
             variants={fadeDown}
             transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
             className="flex items-center cursor-pointer flex-shrink-0"
@@ -88,15 +88,15 @@ export const Header = () => {
               <img src="/images/header-logo.svg" alt="" className="w-5" />
               <span className="text-lg md:text-xl pl-2 text-white">QNDUIT</span>
             </Link>
-          </motion.div>
+          </Motion.div>
 
           {/* Desktop Navigation */}
-          <motion.nav
+          <Motion.nav
             className="hidden md:flex items-center space-x-5 lg:space-x-8"
             variants={staggerContainer}
           >
             {navLinks.map(({ to, label }) => (
-              <motion.div
+              <Motion.div
                 key={to}
                 variants={fadeDown}
                 transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
@@ -111,19 +111,19 @@ export const Header = () => {
                 >
                   {label}
                 </Link>
-              </motion.div>
+              </Motion.div>
             ))}
-          </motion.nav>
+          </Motion.nav>
 
           {/* Desktop Right Side */}
-          <motion.div
+          <Motion.div
             className="hidden md:flex items-center space-x-3"
             variants={fadeDown}
             transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
           >
             <AnimatePresence mode="wait">
               {isAuthenticated ? (
-                <motion.div
+                <Motion.div
                   key="dashboard"
                   initial={{ opacity: 0, y: -8 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -137,9 +137,9 @@ export const Header = () => {
                     <LayoutDashboardIcon className="w-4 h-4" />
                     Dashboard
                   </button>
-                </motion.div>
+                </Motion.div>
               ) : (
-                <motion.div
+                <Motion.div
                   key="auth-buttons"
                   className="flex items-center space-x-3"
                   initial={{ opacity: 0, y: -8 }}
@@ -157,13 +157,13 @@ export const Header = () => {
                       Join as Talent
                     </button>
                   </Link>
-                </motion.div>
+                </Motion.div>
               )}
             </AnimatePresence>
-          </motion.div>
+          </Motion.div>
 
           {/* Mobile Menu Toggle */}
-          <motion.button
+          <Motion.button
             variants={fadeDown}
             transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
             onClick={() => setIsMenuOpen((open) => !open)}
@@ -191,8 +191,8 @@ export const Header = () => {
                 }`}
               />
             </span>
-          </motion.button>
-        </motion.div>
+          </Motion.button>
+        </Motion.div>
       </div>
 
       {/* Mobile Menu: a slide-in drawer, rendered on the page body so the
@@ -201,7 +201,7 @@ export const Header = () => {
         <AnimatePresence>
           {isMenuOpen && (
             <>
-              <motion.div
+              <Motion.div
                 key="mobile-backdrop"
                 className="fixed inset-0 z-[55] bg-black/60 backdrop-blur-sm md:hidden"
                 initial={{ opacity: 0 }}
@@ -210,7 +210,7 @@ export const Header = () => {
                 transition={{ duration: 0.25 }}
                 onClick={() => setIsMenuOpen(false)}
               />
-              <motion.aside
+              <Motion.aside
                 key="mobile-drawer"
                 id="mobile-menu"
                 role="dialog"
@@ -241,14 +241,14 @@ export const Header = () => {
                   </button>
                 </div>
 
-                <motion.nav
+                <Motion.nav
                   className="flex-1 overflow-y-auto thin-scroll px-4 py-2"
                   variants={staggerContainer}
                   initial="initial"
                   animate="animate"
                 >
                   {navLinks.map(({ to, label }) => (
-                    <motion.div
+                    <Motion.div
                       key={to}
                       variants={fadeDown}
                       transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
@@ -269,9 +269,9 @@ export const Header = () => {
                           }`}
                         />
                       </Link>
-                    </motion.div>
+                    </Motion.div>
                   ))}
-                </motion.nav>
+                </Motion.nav>
 
                 <div className="flex flex-col gap-3 border-t border-white/10 px-6 py-6">
                   {isAuthenticated ? (
@@ -301,7 +301,7 @@ export const Header = () => {
                     </>
                   )}
                 </div>
-              </motion.aside>
+              </Motion.aside>
             </>
           )}
         </AnimatePresence>,

@@ -1,4 +1,5 @@
-import { IntroAction, IntroCheckout, useIntroOffer } from "./subscriptions/IntroOffer";
+import { useIntroOffer } from "./hooks/useIntroOffer";
+import { IntroAction, IntroCheckout } from "./subscriptions/IntroOffer";
 import { PlanCard } from "./PlanCards";
 import { usePlanAction } from "./hooks/usePlanAction";
 

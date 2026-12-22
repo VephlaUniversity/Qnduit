@@ -1,58 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { useIntroOwner } from "../hooks/useSignupIntro";
+import { useState } from "react";
+import { initialPrice, money } from "../hooks/useIntroOffer";
 import { API_BASE_URL } from "../utils/api";
 import { browserSessions } from "../utils/requestSafety";
 import { employerPlanName } from "../utils/employerSubscription";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
 
-const offerUrl = API_BASE_URL + "/api/payments/intro-offer";
 const checkoutUrl = API_BASE_URL + "/api/payments/intro-checkout";
-const money = (minor, currency, minimumFractionDigits = 2) =>
-  new Intl.NumberFormat("en", { style: "currency", currency, minimumFractionDigits }).format(minor / 100);
-const initialPrice = terms => money(terms.initialMinor, terms.currency, terms.role === "employer" ? 2 : 0);
-
-export function useIntroOffer(role, settings) {
-  const owner = useIntroOwner(role);
-  const allowed = settings && owner && (!settings.expectedActor || owner.actor === settings.expectedActor);
-  const token = allowed ? owner.token : null;
-  const [result, setResult] = useState(null);
-  const [selection, setSelection] = useState(null);
-  const trigger = useRef(null);
-  useEffect(() => {
-    if (!token) return;
-    const request = new AbortController();
-    fetch(offerUrl, { headers: { Authorization: `Bearer ${token}` }, signal: request.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(data => {
-        if (request.signal.aborted) return;
-        const terms = role === "talent" ? [data?.terms] : data?.renewalOptions ?? [];
-        setResult({ token, options: data?.available
-          ? Object.fromEntries(terms.filter(term => term?.authorization && term.role === role).map(term => [term.renewalPlan, term]))
-          : {} });
-      })
-      .catch(() => { if (!request.signal.aborted) setResult({ token, options: {} }); });
-    return () => request.abort();
-  }, [token, role]);
-
-  const options = token && token === result?.token ? result.options : {};
-  return {
-    options, role, token, blocked: settings?.blocked, signup: settings?.signup,
-    loading: Boolean(token && token !== result?.token),
-    selected: selection?.token === token ? options[selection.plan] : null,
-    open: (plan, button) => {
-      trigger.current = button;
-      setSelection({ token, plan });
-    },
-    restoreFocus: () => trigger.current?.focus(),
-    close: () => setSelection(null),
-    initial: plan => initialPrice(options[plan]),
-    monthly: plan => {
-      const term = options[plan];
-      return money(term.renewalMinor, term.currency);
-    },
-  };
-}
-
 export function IntroAction({ offer, plan }) {
   const terms = offer.options[plan];
   if (!terms) return null;
