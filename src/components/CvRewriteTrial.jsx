@@ -349,6 +349,694 @@ function CVPreview({ content = {} }) {
   );
 }
 
+
+function EditorInput({ label, value, onChange, placeholder }) {
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-xs font-semibold text-[#536174]">
+        {label}
+      </span>
+      <input
+        type="text"
+        value={value ?? ""}
+        placeholder={placeholder || ""}
+        onChange={event => onChange(event.target.value)}
+        className="h-10 w-full rounded-lg border border-[#DCE2E8] bg-white px-3 text-sm text-[#273246] outline-none focus:border-[#4285EB] focus:ring-2 focus:ring-[#4285EB]/10"
+      />
+    </label>
+  );
+}
+
+function EditorTextarea({ label, value, onChange, rows = 3 }) {
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-xs font-semibold text-[#536174]">
+        {label}
+      </span>
+      <textarea
+        value={value ?? ""}
+        rows={rows}
+        onChange={event => onChange(event.target.value)}
+        className="w-full resize-y rounded-lg border border-[#DCE2E8] bg-white px-3 py-2.5 text-sm leading-6 text-[#273246] outline-none focus:border-[#4285EB] focus:ring-2 focus:ring-[#4285EB]/10"
+      />
+    </label>
+  );
+}
+
+function EditorLines({ label, values, onChange }) {
+  return (
+    <EditorTextarea
+      label={`${label} (one item per line)`}
+      value={Array.isArray(values) ? values.join("\n") : ""}
+      onChange={value =>
+        onChange(
+          value
+            .split("\n")
+            .map(item => item.trim())
+            .filter(Boolean)
+        )
+      }
+      rows={3}
+    />
+  );
+}
+
+function CVEditor({ content = {}, onChange }) {
+  const contact = content.contact || {};
+
+  const list = section =>
+    Array.isArray(content[section]) ? content[section] : [];
+
+  const updateField = (field, value) => {
+    onChange({
+      ...content,
+      [field]: value,
+    });
+  };
+
+  const updateContact = (field, value) => {
+    onChange({
+      ...content,
+      contact: {
+        ...contact,
+        [field]: value,
+      },
+    });
+  };
+
+  const updateItem = (section, index, field, value) => {
+    const items = [...list(section)];
+
+    items[index] = {
+      ...items[index],
+      [field]: value,
+    };
+
+    updateField(section, items);
+  };
+
+  const addItem = (section, value) => {
+    updateField(section, [...list(section), value]);
+  };
+
+  const removeItem = (section, index) => {
+    updateField(
+      section,
+      list(section).filter((_, i) => i !== index)
+    );
+  };
+
+  const sectionClass =
+    "mt-5 border-t border-[#E8EDF2] pt-5";
+
+  const headingClass =
+    "text-[11px] font-bold uppercase tracking-widest text-[#26364D]";
+
+  const cardClass =
+    "mt-3 rounded-xl border border-[#E1E6EC] bg-[#FCFDFE] p-4";
+
+  const addButtonClass =
+    "mt-3 text-xs font-semibold text-[#3478D4] hover:text-[#2563A6]";
+
+  const removeButtonClass =
+    "text-xs font-medium text-red-600 hover:text-red-700";
+
+  return (
+    <article className="min-w-0 rounded-xl border border-[#DCE2E8] bg-white p-5 text-[#202938] sm:p-7">
+
+      {/* CV heading and contact details */}
+      <header className="border-b border-[#DCE2E8] pb-5">
+        <p className={headingClass}>
+          Personal Information
+        </p>
+
+        <div className="mt-3 space-y-3">
+          <EditorInput
+            label="Professional Title"
+            value={contact.professionalTitle}
+            onChange={value =>
+              updateContact("professionalTitle", value)
+            }
+          />
+
+          <EditorInput
+            label="Full Name"
+            value={contact.fullName}
+            onChange={value =>
+              updateContact("fullName", value)
+            }
+          />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <EditorInput
+              label="Email"
+              value={contact.email}
+              onChange={value =>
+                updateContact("email", value)
+              }
+            />
+
+            <EditorInput
+              label="Phone"
+              value={contact.phone}
+              onChange={value =>
+                updateContact("phone", value)
+              }
+            />
+          </div>
+
+          <EditorInput
+            label="Location"
+            value={contact.location}
+            onChange={value =>
+              updateContact("location", value)
+            }
+          />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <EditorInput
+              label="LinkedIn"
+              value={contact.linkedin}
+              onChange={value =>
+                updateContact("linkedin", value)
+              }
+            />
+
+            <EditorInput
+              label="Website"
+              value={contact.website}
+              onChange={value =>
+                updateContact("website", value)
+              }
+            />
+          </div>
+        </div>
+      </header>
+
+      {/* Professional summary */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>
+          Professional Summary
+        </h4>
+
+        <div className="mt-3">
+          <EditorTextarea
+            label="Summary"
+            value={content.professionalSummary}
+            onChange={value =>
+              updateField("professionalSummary", value)
+            }
+            rows={5}
+          />
+        </div>
+      </section>
+
+      {/* Skills */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>Skills</h4>
+
+        <div className="mt-3">
+          <EditorLines
+            label="Skills"
+            values={content.skills}
+            onChange={value => updateField("skills", value)}
+          />
+        </div>
+      </section>
+
+      {/* Professional Experience */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>
+          Professional Experience
+        </h4>
+
+        {list("experience").map((item, index) => (
+          <div key={index} className={cardClass}>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-sm font-semibold text-[#273246]">
+                Experience {index + 1}
+              </p>
+
+              <button
+                type="button"
+                onClick={() => removeItem("experience", index)}
+                className={removeButtonClass}
+              >
+                Remove
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <EditorInput
+                label="Job Title"
+                value={item.title}
+                onChange={value =>
+                  updateItem("experience", index, "title", value)
+                }
+              />
+
+              <EditorInput
+                label="Company"
+                value={item.company}
+                onChange={value =>
+                  updateItem("experience", index, "company", value)
+                }
+              />
+
+              <EditorInput
+                label="Location"
+                value={item.location}
+                onChange={value =>
+                  updateItem("experience", index, "location", value)
+                }
+              />
+
+              <EditorInput
+                label="Start Date"
+                value={item.startDate}
+                onChange={value =>
+                  updateItem("experience", index, "startDate", value)
+                }
+              />
+
+              <EditorInput
+                label="End Date"
+                value={item.endDate}
+                onChange={value =>
+                  updateItem("experience", index, "endDate", value)
+                }
+              />
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <EditorTextarea
+                label="Description"
+                value={item.description}
+                onChange={value =>
+                  updateItem("experience", index, "description", value)
+                }
+              />
+
+              <EditorLines
+                label="Achievements"
+                values={item.achievements}
+                onChange={value =>
+                  updateItem("experience", index, "achievements", value)
+                }
+              />
+            </div>
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            addItem("experience", {
+              title: "",
+              company: "",
+              location: "",
+              startDate: "",
+              endDate: "",
+              description: "",
+              achievements: [],
+            })
+          }
+          className={addButtonClass}
+        >
+          + Add Experience
+        </button>
+      </section>
+
+      {/* Education */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>Education</h4>
+
+        {list("education").map((item, index) => (
+          <div key={index} className={cardClass}>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-sm font-semibold text-[#273246]">
+                Education {index + 1}
+              </p>
+
+              <button
+                type="button"
+                onClick={() => removeItem("education", index)}
+                className={removeButtonClass}
+              >
+                Remove
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <EditorInput
+                label="Qualification"
+                value={item.qualification}
+                onChange={value =>
+                  updateItem("education", index, "qualification", value)
+                }
+              />
+
+              <EditorInput
+                label="Field of Study"
+                value={item.fieldOfStudy}
+                onChange={value =>
+                  updateItem("education", index, "fieldOfStudy", value)
+                }
+              />
+
+              <EditorInput
+                label="Institution"
+                value={item.institution}
+                onChange={value =>
+                  updateItem("education", index, "institution", value)
+                }
+              />
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <EditorInput
+                  label="Location"
+                  value={item.location}
+                  onChange={value =>
+                    updateItem("education", index, "location", value)
+                  }
+                />
+
+                <EditorInput
+                  label="Start Date"
+                  value={item.startDate}
+                  onChange={value =>
+                    updateItem("education", index, "startDate", value)
+                  }
+                />
+
+                <EditorInput
+                  label="End Date"
+                  value={item.endDate}
+                  onChange={value =>
+                    updateItem("education", index, "endDate", value)
+                  }
+                />
+              </div>
+
+              <EditorTextarea
+                label="Additional Details"
+                value={item.details}
+                onChange={value =>
+                  updateItem("education", index, "details", value)
+                }
+              />
+            </div>
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            addItem("education", {
+              qualification: "",
+              fieldOfStudy: "",
+              institution: "",
+              location: "",
+              startDate: "",
+              endDate: "",
+              details: "",
+            })
+          }
+          className={addButtonClass}
+        >
+          + Add Education
+        </button>
+      </section>
+
+      {/* Projects */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>Projects</h4>
+
+        {list("projects").map((item, index) => (
+          <div key={index} className={cardClass}>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-sm font-semibold text-[#273246]">
+                Project {index + 1}
+              </p>
+
+              <button
+                type="button"
+                onClick={() => removeItem("projects", index)}
+                className={removeButtonClass}
+              >
+                Remove
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <EditorInput
+                label="Project Name"
+                value={item.name}
+                onChange={value =>
+                  updateItem("projects", index, "name", value)
+                }
+              />
+
+              <EditorInput
+                label="Role"
+                value={item.role}
+                onChange={value =>
+                  updateItem("projects", index, "role", value)
+                }
+              />
+
+              <EditorInput
+                label="Dates"
+                value={item.dates}
+                onChange={value =>
+                  updateItem("projects", index, "dates", value)
+                }
+              />
+
+              <EditorTextarea
+                label="Description"
+                value={item.description}
+                onChange={value =>
+                  updateItem("projects", index, "description", value)
+                }
+              />
+
+              <EditorLines
+                label="Technologies"
+                values={item.technologies}
+                onChange={value =>
+                  updateItem("projects", index, "technologies", value)
+                }
+              />
+
+              <EditorLines
+                label="Achievements"
+                values={item.achievements}
+                onChange={value =>
+                  updateItem("projects", index, "achievements", value)
+                }
+              />
+            </div>
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            addItem("projects", {
+              name: "",
+              role: "",
+              dates: "",
+              description: "",
+              technologies: [],
+              achievements: [],
+            })
+          }
+          className={addButtonClass}
+        >
+          + Add Project
+        </button>
+      </section>
+
+      {/* Certifications */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>Certifications</h4>
+
+        {list("certifications").map((item, index) => (
+          <div key={index} className={cardClass}>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-sm font-semibold text-[#273246]">
+                Certification {index + 1}
+              </p>
+
+              <button
+                type="button"
+                onClick={() =>
+                  removeItem("certifications", index)
+                }
+                className={removeButtonClass}
+              >
+                Remove
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <EditorInput
+                label="Certification Name"
+                value={item.name}
+                onChange={value =>
+                  updateItem("certifications", index, "name", value)
+                }
+              />
+
+              <EditorInput
+                label="Issuer"
+                value={item.issuer}
+                onChange={value =>
+                  updateItem("certifications", index, "issuer", value)
+                }
+              />
+
+              <EditorInput
+                label="Date"
+                value={item.date}
+                onChange={value =>
+                  updateItem("certifications", index, "date", value)
+                }
+              />
+            </div>
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            addItem("certifications", {
+              name: "",
+              issuer: "",
+              date: "",
+            })
+          }
+          className={addButtonClass}
+        >
+          + Add Certification
+        </button>
+      </section>
+
+      {/* Languages */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>Languages</h4>
+
+        {list("languages").map((item, index) => (
+          <div key={index} className={cardClass}>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-sm font-semibold text-[#273246]">
+                Language {index + 1}
+              </p>
+
+              <button
+                type="button"
+                onClick={() => removeItem("languages", index)}
+                className={removeButtonClass}
+              >
+                Remove
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <EditorInput
+                label="Language"
+                value={item.name}
+                onChange={value =>
+                  updateItem("languages", index, "name", value)
+                }
+              />
+
+              <EditorInput
+                label="Proficiency"
+                value={item.proficiency}
+                onChange={value =>
+                  updateItem("languages", index, "proficiency", value)
+                }
+              />
+            </div>
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            addItem("languages", {
+              name: "",
+              proficiency: "",
+            })
+          }
+          className={addButtonClass}
+        >
+          + Add Language
+        </button>
+      </section>
+
+      {/* Additional sections */}
+      <section className={sectionClass}>
+        <h4 className={headingClass}>Additional Sections</h4>
+
+        {list("additionalSections").map((item, index) => (
+          <div key={index} className={cardClass}>
+            <div className="mb-3 flex items-center justify-between">
+              <p className="text-sm font-semibold text-[#273246]">
+                Additional Section {index + 1}
+              </p>
+
+              <button
+                type="button"
+                onClick={() =>
+                  removeItem("additionalSections", index)
+                }
+                className={removeButtonClass}
+              >
+                Remove
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <EditorInput
+                label="Section Heading"
+                value={item.heading}
+                onChange={value =>
+                  updateItem("additionalSections", index, "heading", value)
+                }
+              />
+
+              <EditorLines
+                label="Items"
+                values={item.items}
+                onChange={value =>
+                  updateItem("additionalSections", index, "items", value)
+                }
+              />
+            </div>
+          </div>
+        ))}
+
+        <button
+          type="button"
+          onClick={() =>
+            addItem("additionalSections", {
+              heading: "",
+              items: [],
+            })
+          }
+          className={addButtonClass}
+        >
+          + Add Additional Section
+        </button>
+      </section>
+    </article>
+  );
+}
+
+
 async function requestWithSessionRecovery(
   path,
   options = {},
@@ -401,7 +1089,7 @@ export default function CvRewriteTrial() {
   const [rewrite, setRewrite] = useState(null);
   const [rewriteHistory, setRewriteHistory] = useState([]);
   const [editing, setEditing] = useState(false);
-  const [contentDraft, setContentDraft] = useState("");
+  const [contentDraft, setContentDraft] = useState({});
 
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -485,9 +1173,7 @@ export default function CvRewriteTrial() {
   const rememberRewrite = useCallback(nextRewrite => {
     setRewrite(nextRewrite);
 
-    setContentDraft(
-      JSON.stringify(nextRewrite.content, null, 2)
-    );
+    setContentDraft(nextRewrite.content || {});
 
     setEditing(false);
 
@@ -571,9 +1257,7 @@ export default function CvRewriteTrial() {
       if (validResults.length > 0) {
         setRewrite(validResults[0]);
 
-        setContentDraft(
-          JSON.stringify(validResults[0].content, null, 2)
-        );
+        setContentDraft(validResults[0].content || {});
 
         setJobTitle(validResults[0].job?.title || "");
         setCompany(validResults[0].job?.company || "");
@@ -878,22 +1562,17 @@ export default function CvRewriteTrial() {
     setError("");
     setNotice("");
 
-    let content;
-
-    try {
-      content = JSON.parse(contentDraft);
-    } catch {
-      setError("Your CV content contains invalid JSON.");
-      return;
-    }
+    const content = JSON.parse(
+        JSON.stringify(contentDraft)
+    );
 
     if (
-      !content ||
-      typeof content !== "object" ||
-      Array.isArray(content)
+        !content ||
+        typeof content !== "object" ||
+        Array.isArray(content)
     ) {
-      setError("Provide a valid CV content object.");
-      return;
+        setError("Provide a valid CV content object.");
+        return;
     }
 
     setSaving(true);
@@ -938,9 +1617,7 @@ export default function CvRewriteTrial() {
         )
       );
 
-      setContentDraft(
-        JSON.stringify(updated.content, null, 2)
-      );
+      setContentDraft(updated.content || {});
 
       setEditing(false);
       setNotice("Your CV changes have been saved.");
@@ -1024,9 +1701,7 @@ export default function CvRewriteTrial() {
   const selectRewrite = item => {
     setRewrite(item);
 
-    setContentDraft(
-      JSON.stringify(item.content, null, 2)
-    );
+    setContentDraft(item.content || {});
 
     setJobTitle(item.job?.title || "");
     setCompany(item.job?.company || "");
@@ -1422,9 +2097,7 @@ export default function CvRewriteTrial() {
                     type="button"
                     disabled={editing || saving}
                     onClick={() => {
-                      setContentDraft(
-                        JSON.stringify(rewrite.content, null, 2)
-                      );
+                      setContentDraft(rewrite.content || {});
 
                       setEditing(true);
                       setError("");
@@ -1494,17 +2167,12 @@ export default function CvRewriteTrial() {
                     </div>
 
                     <p className="mt-2 text-xs leading-5 text-[#64748B]">
-                      Edit the structured CV content. Keep the field names and data types unchanged.
+                        Edit your CV using the fields below. Your changes will be reflected in the document preview after saving.
                     </p>
 
-                    <textarea
-                      value={contentDraft}
-                      onChange={event =>
-                        setContentDraft(event.target.value)
-                      }
-                      rows={24}
-                      spellCheck={false}
-                      className="mt-4 w-full rounded-lg border border-[#DCE2E8] bg-[#FCFDFC] p-4 font-mono text-xs leading-6 text-[#273246] outline-none focus:border-[#4285EB]"
+                    <CVEditor
+                        content={contentDraft || {}}
+                        onChange={setContentDraft}
                     />
 
                     <div className="mt-4 flex flex-wrap gap-2">
