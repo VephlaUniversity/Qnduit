@@ -1,3 +1,4 @@
+import { getBachsEvent, getBachsSavedMethodEvents } from "../utils/bachs.js";
 import { createBachsIntroMerchant, createFlutterwaveIntroMerchant } from "../services/introProviders.js";
 import { SubscriptionProviderEvent } from "../models/SubscriptionLifecycle.js";
 
@@ -21,17 +22,37 @@ export function bachsSavedCardEvent(event) {
   } };
 }
 
-async function verifyBachsAgreement({ checkout, attempt }) {
+async function verifyBachsAgreement({ checkout, attempt, methodId }) {
   const customerId = checkout.customer?.customer_id ?? checkout.customer?.id;
   if (!customerId || customerId !== attempt.providerCustomerId) return null;
-  // The ID is unique to one Intro attempt. Require checkout correlation too
-  // whenever Bachs supplies it, and reject ambiguous saved-payment evidence.
+  // Native retries can share a customer. Require the verified subscription's
+  // method when a saved-card event omits the checkout ID.
+  if (attempt.bachsTrialProductId && (typeof methodId !== "string" || !methodId)) return null;
   const matches = await SubscriptionProviderEvent.find({
     provider: "bachs", eventType: "payment_method.saved", providerCreatedAt: { $gte: attempt.createdAt },
     "payload.data.customer.customer_id": customerId, "payload.data.type": "card", "payload.data.currency": "USD",
+    ...(methodId && { "payload.data.payment_method_id": methodId }),
     "payload.data.checkout_id": { $in: [attempt.providerCheckoutId, null] },
   }).select("payload.data.payment_method_id").lean();
   const evidence = matches.map(row => row.payload.data).filter(row => typeof row.payment_method_id === "string" && row.payment_method_id.trim());
+  if (!evidence.length && attempt.bachsIntroFeeProductId && methodId) {
+    try {
+      const events = await getBachsSavedMethodEvents();
+      for (const event of events) {
+        if (!(Date.parse(event.created_at) >= +new Date(attempt.createdAt))) continue;
+        const payload = await getBachsEvent(event.event_id);
+        const data = payload?.data;
+        if (payload?.id === event.event_id && payload.type === "payment_method.saved" &&
+            data?.customer?.customer_id === customerId && data.payment_method_id === methodId &&
+            data.type === "card" && data.currency === "USD" &&
+            (!data.checkout_id || data.checkout_id === attempt.providerCheckoutId)) {
+          return { customerId, paymentMethodId: methodId };
+        }
+      }
+    } catch {
+      // Refresh can retry when Bachs evidence is available.
+    }
+  }
   if (!evidence.length) return null;
   const { payment_method_id: paymentMethodId } = evidence[0];
   if (evidence.some(row => row.payment_method_id !== paymentMethodId)) {
@@ -59,13 +80,19 @@ export function configuredIntroMerchants(env = process.env) {
       .filter(([, id]) => id && id !== feeProductId));
     const employerReady = Boolean(feeProductId) && Object.keys(nativeEmployerProducts).length === 3 &&
       new Set(Object.values(nativeEmployerProducts)).size === 3;
+    const nativeTalentProductId = env.BACHS_INTRO_TALENT_PUBLIC_PRODUCT_ID?.trim();
+    const talentFeeProductId = env.BACHS_INTRO_TALENT_FEE_PRODUCT_ID?.trim();
+    const talentReady = Boolean(nativeTalentProductId && talentFeeProductId &&
+      nativeTalentProductId !== talentFeeProductId &&
+      ![nativeTalentProductId, talentFeeProductId].some(id =>
+        [env.BACHS_TALENT_PUBLIC_PRODUCT_ID?.trim(), feeProductId, ...Object.values(nativeEmployerProducts)].includes(id)));
     merchants.bachs = {
       ...createBachsIntroMerchant({
         ...settings, verifyAgreement: verifyBachsAgreement,
         ...(employerReady && { nativeEmployerProducts, employerFeeProductId: feeProductId }),
-        nativeTalentProductId: env.BACHS_API_KEY.trim().startsWith("sk_sandbox_") ? env.BACHS_SANDBOX_TALENT_TRIAL_PRODUCT_ID?.trim() : undefined,
+        nativeTalentProductId, talentFeeProductId,
       }),
-      checkoutEnabled: role => settings.checkoutEnabled(role) && (role !== "employer" || employerReady),
+      checkoutEnabled: role => settings.checkoutEnabled(role) && (role === "talent" ? talentReady : employerReady),
     };
   }
   const secret = env.INTRO_CARD_IDENTITY_KEY;

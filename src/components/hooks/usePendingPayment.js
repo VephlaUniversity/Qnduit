@@ -26,7 +26,7 @@ export function usePendingPayment(owner, onSettled) {
   useEffect(() => probe(), [probe]);
   const state = result?.token === token ? result : null;
 
-  async function refresh() {
+  async function refresh(resumeAfterCheck = false) {
     if (!token || active.current === token || !belongs()) return;
     active.current = token;
     read.current?.abort();
@@ -35,9 +35,28 @@ export function usePendingPayment(owner, onSettled) {
       const { data } = await axios.post(`${endpoint}/refresh`, {}, { headers: { Authorization: `Bearer ${token}` }, timeout: 60000 });
       if (!belongs()) return;
       setResult({ token, ...data });
-      if (["none", "closed", "successful"].includes(data.status)) onSettled?.(data);
+      if (resumeAfterCheck === true && data.resumeRef === state.resumeRef && data.status === "open" && data.checkoutUrl) window.location.assign(data.checkoutUrl);
+      if (["none", "closed", "successful", "duplicate"].includes(data.status)) onSettled?.(data);
     } catch {
-      if (belongs()) setResult(current => ({ ...current, token, status: "unavailable", unresolved: true }));
+      if (belongs()) setResult({ token, status: "unavailable", unresolved: true });
+    } finally {
+      if (active.current === token) {
+        active.current = null;
+        setBusyToken(null);
+      }
+    }
+  }
+  async function restart() {
+    if (!state?.retryRef || state.intro || !belongs() || active.current === token) return;
+    active.current = token;
+    setBusyToken(token);
+    try {
+      const path = actor.startsWith("employer:") ? "employer/create-checkout" : "create-checkout";
+      const { data } = await axios.post(API_BASE_URL + "/api/payments/" + path,
+        { plan: state.plan, expectedMinor: state.replacementMinor, retryRef: state.retryRef }, { headers: { Authorization: "Bearer " + token }, timeout: 60000 });
+      if (belongs() && data.checkoutUrl) window.location.assign(data.checkoutUrl);
+    } catch {
+      if (belongs()) setResult({ token, unresolved: true, status: "unavailable" });
     } finally {
       if (active.current === token) {
         active.current = null;
@@ -46,8 +65,9 @@ export function usePendingPayment(owner, onSettled) {
     }
   }
   function resume() {
+    if (state?.canResume) return refresh(true);
     if (state?.status === "open" && state.checkoutUrl && belongs()) window.location.assign(state.checkoutUrl);
   }
-  return { state, refresh, resume, probe, busy: busyToken === token,
+  return { state, refresh, restart, resume, probe, busy: busyToken === token,
     markUnresolved: () => { read.current?.abort(); setResult({ token, unresolved: true }); } };
 }

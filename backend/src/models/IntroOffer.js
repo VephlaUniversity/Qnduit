@@ -9,6 +9,8 @@ const attempt = new mongoose.Schema({
   bachsCheckoutEmail: String,
   checkoutQuote: new mongoose.Schema({ currency: String, baseMinor: Number, feeMinor: Number, totalMinor: Number }, { _id: false }),
   providerCustomerId: String,
+  // Keep the unique customer claim on the original attempt.
+  sharedCustomerId: String,
   agreement: { type: new mongoose.Schema({ customerId: String, paymentMethodId: String }, { _id: false }), select: false },
   role: { type: String, enum: ["talent", "employer"], required: true },
   account: { type: mongoose.Schema.Types.ObjectId, required: true },
@@ -30,6 +32,7 @@ const attempt = new mongoose.Schema({
   status: { type: String, enum: ["initializing", "ready", "rejected", "unconfirmed", "redeemed", "reconciliation"], required: true },
   signup: Boolean,
   returnPaymentId: String,
+  replacedBy: String,
   returnState: { type: String, enum: ["pending", "declined", "cancelled"] },
   checkoutUrl: { type: String, select: false },
   transactionId: String,

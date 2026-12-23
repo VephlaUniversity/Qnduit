@@ -11,7 +11,18 @@ const renewalFeeDisclosure = "Bachs may add a processing fee to each renewal.";
 const previousBachsTalentVersion = "intro-bachs-talent-usd-v1";
 export const bachsTalentFeeVersion = "intro-bachs-talent-usd-v2";
 export const bachsTalentFeeVersions = [previousBachsTalentVersion, bachsTalentFeeVersion];
-export const revisedIntroVersions = [introVersion, employerIntroVersion, ...bachsTalentFeeVersions];
+// Freeze each accepted version independently of the current catalogue.
+export const paidTalentVersion = "intro-bachs-talent-usd-v3";
+export function paidTalentTerms() {
+  return {
+    version: paidTalentVersion, role: "talent", trialPlan: "public", renewalPlan: "public",
+    currency: "USD", initialMinor: 100, renewalMinor: 599, introHours: 48, interval: "monthly",
+    summary: "Pay $1.00 USD today for 48 hours of Public Listing access, then $5.99 USD per month until cancelled.",
+    authorization: "I authorize $1.00 USD today and automatic monthly payments of $5.99 USD starting 48 hours after checkout unless I cancel before renewal.",
+  };
+}
+
+export const revisedIntroVersions = [paidTalentVersion, introVersion, employerIntroVersion, ...bachsTalentFeeVersions];
 
 export function bachsTalentTerms(version = bachsTalentFeeVersion) {
   const terms = introTermsFor("talent", "public");
@@ -63,7 +74,8 @@ export function hasLegacyTalentMonthlyConsent(consent) {
 }
 
 export function hasCurrentIntroConsent(consent, role) {
-  const terms = role === "talent" && bachsTalentFeeVersions.includes(consent?.version)
+  const terms = role === "talent" && consent?.version === paidTalentVersion ? paidTalentTerms()
+    : role === "talent" && bachsTalentFeeVersions.includes(consent?.version)
     ? bachsTalentTerms(consent.version)
     : introTermsFor(role, consent?.renewalPlan, role === "employer" && consent?.version === bachsEmployerSandboxVersion);
   // Validate previously issued Employer checkouts against their original terms.

@@ -10,7 +10,7 @@ export const money = (minor, currency, minimumFractionDigits = 2) =>
     minimumFractionDigits,
   }).format(minor / 100);
 export const initialPrice = (terms) =>
-  money(terms.initialMinor, terms.currency, terms.role === "employer" ? 2 : 0);
+  money(terms.initialMinor, terms.currency);
 
 export function useIntroOffer(role, settings) {
   const owner = useIntroOwner(role);

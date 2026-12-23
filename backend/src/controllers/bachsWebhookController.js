@@ -9,7 +9,7 @@ import { bachsSavedCardEvent } from "../config/introMerchants.js";
 import { IntroOfferAttempt } from "../models/IntroOffer.js";
 import { introMerchantFor, verifyBachsIntroPayment } from "../services/introProviders.js";
 import { closeBachsIntroCheckout, reconcileBachsIntroCheckout } from "../services/introOffer.js";
-import { closePendingPayment } from "../services/pendingPayment.js";
+import { closePendingPayment, recordFailedCollection } from "../services/pendingPayment.js";
 import { settleVerifiedIntroRenewal } from "../services/introRenewal.js";
 import TalentPayment from "../models/TalentPayment.js";
 import EmployerPayment from "../models/EmployerPayment.js";
@@ -168,6 +168,20 @@ async function findPaymentByReference(txRef) {
   return matches;
 }
 
+async function recordFailedCheckout(data) {
+  if (data.status !== "FAILED" || typeof data.reference !== "string" || !data.reference ||
+      typeof data.checkout_id !== "string" || !data.checkout_id ||
+      typeof data.charge_id !== "string" || !data.charge_id) return null;
+  const matches = await findPaymentByReference(data.reference);
+  if (matches.length !== 1) return null;
+  const { role, payment } = matches[0];
+  if (payment.providerCheckoutId !== data.checkout_id || payment.metadata?.introRenewalRef ||
+      payment.metadata?.upgradeRequest || !["subscription", "subscription_intro"].includes(payment.type)) return null;
+  if (payment.metadata?.discountCheckoutAttemptId) return null;
+  await recordFailedCollection(role, payment, data.charge_id);
+  return { status: "processed" };
+}
+
 async function processCheckoutExpired(data) {
   if (data.status !== "expired" || !["subscription", "payment", "setup"].includes(data.mode) ||
       data.payment_status !== null || data.charge !== null || data.subscription !== null ||
@@ -184,10 +198,10 @@ async function processCheckoutExpired(data) {
     return { status: "ignored", reason: "Bachs setup expiry did not match a Talent Intro." };
   }
   if (payment.type === "subscription_intro") {
-    const closed = await closeBachsIntroCheckout({ txRef: payment.txRef, checkoutId: data.checkout_id });
+    const closed = await closeBachsIntroCheckout({ txRef: payment.txRef, checkoutId: data.checkout_id, outcome: "expired" });
     return { status: closed ? "processed" : "ignored" };
   }
-  const closed = await closePendingPayment({ role, accountId: payment[role], payment });
+  const closed = await closePendingPayment({ role, accountId: payment[role], payment, outcome: "expired" });
   return { status: closed ? "processed" : "ignored" };
 }
 
@@ -351,13 +365,16 @@ export const handleBachsWebhook = async (req, res) => {
 
       case "payment_method.saved": {
         const customerId = event.data.customer?.customer_id;
-        const attempt = typeof customerId === "string" && await IntroOfferAttempt.findOne({
-          provider: "bachs", providerCustomerId: customerId, status: { $in: ["ready", "unconfirmed"] },
-        }).select("_id").lean();
-        const settled = attempt && await reconcileBachsIntroCheckout({
+        const attempts = typeof customerId === "string" && customerId ? await IntroOfferAttempt.find({
+          provider: "bachs", status: { $in: ["ready", "unconfirmed"] },
+          $or: [{ providerCustomerId: customerId }, { sharedCustomerId: customerId }],
+          providerCheckoutId: typeof event.data.checkout_id === "string" && event.data.checkout_id
+            ? event.data.checkout_id : { $type: "string" },
+        }).select("_id").lean() : [];
+        const settled = await Promise.all(attempts.map(attempt => reconcileBachsIntroCheckout({
           txRef: attempt._id, merchant: req.app.locals.introOfferMerchant,
-        });
-        result = { status: settled?.state === "redeemed" ? "processed" : "ignored" };
+        })));
+        result = { status: settled.some(item => ["redeemed", "reconciliation"].includes(item?.state)) ? "processed" : "ignored" };
         break;
       }
       case "checkout.completed":
@@ -365,7 +382,8 @@ export const handleBachsWebhook = async (req, res) => {
       case "collection.failed": {
         const merchant = req.app.locals.introOfferMerchant;
         const data = event.data;
-        result = await processIntroCheckout({ txRef: data.reference, checkoutId: data.checkout_id, merchant, savedEvidence: event })
+        result = (event.type === "collection.failed" ? await recordFailedCheckout(data) : null)
+          ?? await processIntroCheckout({ txRef: data.reference, checkoutId: data.checkout_id, merchant, savedEvidence: event })
           ?? (event.type === "checkout.completed" ? null : await processIntroRenewal(data, merchant))
           ?? (event.type === "collection.succeeded" ? await processCollectionSucceeded(data) : { status: "ignored" });
         break;

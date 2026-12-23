@@ -160,7 +160,7 @@ function OfferForSession({ actor, feature, role, token }) {
             : terms && <>
               <p className="mt-2 text-sm leading-6 text-gray-300">
                 {employer ? intro.options[renewalPlan]?.summary ?? `Get ${terms.introHours / 24} days of Platinum access for ${intro.initial(offerPlan)}, then continue on your selected plan.`
-                  : terms.summary ?? `${terms.introHours / 24} free days of Public Listing, then ${intro.monthly(offerPlan)}/month unless you cancel.`}
+                  : terms.summary ?? `${intro.initial(offerPlan)} for ${terms.introHours / 24} days of Public Listing, then ${intro.monthly(offerPlan)}/month unless you cancel.`}
               </p>
               {left !== null && <p className="mt-1 text-sm tabular-nums text-blue-200" role="timer">Offer ends in {formatRemaining(left)}</p>}
               {employer && <label className="mt-3 block text-sm text-gray-300">

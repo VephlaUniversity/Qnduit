@@ -3,7 +3,7 @@ import { TALENT_PLANS } from "../config/talentPlans.js";
 import { createEmployerUpgradeCheckout } from "./employerUpgradeController.js";
 import { getEmployerPlan } from "../services/employerPlan.js";
 import process from "node:process";
-import { initiateSubscriptionCheckout, activateVerifiedSubscription, recordFailedSubscriptionPayment, currentPendingDowngrade, selectUnpaidSubscription } from "../services/subscriptionLifecycle.js";
+import { withSubscriptionLifecycleTransaction, initiateSubscriptionCheckout, activateVerifiedSubscription, recordFailedSubscriptionPayment, currentPendingDowngrade, selectUnpaidSubscription } from "../services/subscriptionLifecycle.js";
 import { loadSubscriptionEvidence } from "../services/subscriptionStatus.js";
 import { introMerchantFor } from "../services/introProviders.js";
 import { settleVerifiedIntroRenewal } from "../services/introRenewal.js";
@@ -22,13 +22,13 @@ import {
 } from "../config/paymentProvider.js";
 
 import {
-  createBachsCheckoutSession,
+  createBachsCheckoutSession, getBachsProduct, getBachsFeePreference,
 } from "../utils/bachs.js";
 
 import { isIntroCheckoutUrl } from "../services/introProviders.js";
 import { requestFlutterwaveHostedCheckout } from "../services/discountCheckoutGateway.js";
 import { flutterwaveLinkExpiry } from "../services/pendingPaymentGateway.js";
-import { closePendingPayment } from "../services/pendingPayment.js";
+import { checkExisting, closePendingPayment } from "../services/pendingPayment.js";
 
 const respondLifecycleError = (error, res, next) => {
   if (typeof error.code === "string" && error.code.startsWith("SUBSCRIPTION_")) {
@@ -37,7 +37,22 @@ const respondLifecycleError = (error, res, next) => {
   next(error);
 };
 
-async function launchSubscriptionCheckout({ role, account, plan, price, provider, txRef }) {
+// Share only concurrent catalogue reads. Never cache a previous successful validation.
+let productCheck;
+async function validateTalentProduct(price) {
+  productCheck ??= Promise.all([getBachsProduct(price.bachsProductId), getBachsFeePreference()])
+    .finally(() => { productCheck = undefined; });
+  const [product, fee] = await productCheck.catch(() => []);
+  if (product?.id !== price.bachsProductId || product.status !== "active" || product.price?.currency !== price.currency ||
+      Number(product.price.amount) !== price.amount || product.price.price_type !== "fixed" || product.trial_period ||
+      product.billing_cycle?.interval !== "month" || product.billing_cycle.frequency !== 1 || fee !== "org_pays") {
+    throw Object.assign(new Error("Public Listing billing settings are unavailable."), {
+      status: 503, code: "SUBSCRIPTION_CHECKOUT_CONFIGURATION",
+    });
+  }
+}
+
+async function launchSubscriptionCheckout({ retryRef, role, account, plan, price, provider, txRef }) {
   const employer = role === "employer";
   const prefix = employer ? "/employer/payment" : "/payment";
   const callback = employer ? "/api/payments/employer/payment/callback" : "/api/payments/callback";
@@ -54,10 +69,12 @@ async function launchSubscriptionCheckout({ role, account, plan, price, provider
   }
   if (!providerReady) throw Object.assign(new Error("The payment provider is unavailable."), { status: 503, code: "SUBSCRIPTION_CHECKOUT_CONFIGURATION" });
 
+  if (!employer && provider === "bachs") await validateTalentProduct(price);
   const payment = await initiateSubscriptionCheckout({
-    role, accountId: account._id, plan, txRef, amount: price.amount, currency: price.currency, provider,
+    checkExisting, retryRef, role, accountId: account._id, plan, txRef, amount: price.amount, currency: price.currency, provider,
     ...(provider === "bachs" ? { providerProductId: price.bachsProductId } : { paymentPlanId: price.paymentPlanId }),
   });
+  if (payment.reused) return payment;
   const Payment = employer ? EmployerPayment : TalentPayment;
   // Bachs Sandbox rejects loopback return URLs. Its hosted completion page
   // can finish independently, and the customer can refresh from QNDUIT.
@@ -96,10 +113,19 @@ async function launchSubscriptionCheckout({ role, account, plan, price, provider
       fields = { "metadata.checkoutUrl": reply.checkoutUrl, "metadata.checkoutExpiresAt": expires, "metadata.checkoutCardOnly": true };
     }
 
-    const saved = await Payment.updateOne({ txRef, provider, "metadata.collectionClosed": { $ne: true } }, { $set: fields });
-    if (saved.matchedCount !== 1 || !fields["metadata.checkoutUrl"]) throw new Error();
+    const save = session => Payment.updateOne({ txRef, provider, "metadata.collectionClosed": { $ne: true } },
+      { $set: fields, $unset: { "metadata.launchingUntil": 1 } }, { session });
+    const selected = provider === "bachs"
+      ? await withSubscriptionLifecycleTransaction(role, account._id, async ({ state, session }) => {
+        // Preserve the session ID even if an earlier payment won during the provider call.
+        const saved = await save(session);
+        return saved.matchedCount === 1 && String(state.pendingPayment) === payment.paymentId;
+      }, { allowMissingAccount: true })
+      : (await save(null)).matchedCount === 1;
+    if (!selected || !fields["metadata.checkoutUrl"]) throw new Error();
     return { success: true, provider, checkoutUrl: fields["metadata.checkoutUrl"], txRef };
   } catch (error) {
+    if (provider === "bachs") await Payment.updateOne({ txRef, provider }, { $unset: { "metadata.launchingUntil": 1 } });
     if (error.code === "SUBSCRIPTION_CHECKOUT_REJECTED") throw error;
     throw Object.assign(new Error("Checkout could not be confirmed. Refresh Payment Status before trying again."), {
       status: 503, code: "SUBSCRIPTION_CHECKOUT_UNCONFIRMED",
@@ -143,6 +169,9 @@ export const createCheckoutSession = async (
       });
     }
 
+    if (req.body.expectedMinor !== Math.round(selectedPlan.amount * 100)) {
+      return res.status(409).json({ message: "Reload checkout to review the current monthly price." });
+    }
     const provider = getActiveSubscriptionPaymentProvider();
 
     if (provider === "flutterwave" && !selectedPlan.paymentPlanId) {
@@ -184,7 +213,7 @@ export const createCheckoutSession = async (
         .randomBytes(4)
         .toString("hex")}`;
 
-    return res.json(await launchSubscriptionCheckout({ role: "talent", account: talent, plan, price: selectedPlan, provider, txRef }));
+    return res.json(await launchSubscriptionCheckout({ retryRef: req.body.retryRef, role: "talent", account: talent, plan, price: selectedPlan, provider, txRef }));
   } catch (error) {
     console.error(
       "TALENT checkout initialization error:",
@@ -320,7 +349,9 @@ export const getMySubscription = async (req, res, next) => {
       accountId: String(req.user._id),
       subscription,
       ...publication,
-      subscriptionStatus: { ...publication.subscriptionStatus, introBilling },
+      subscriptionStatus: { ...publication.subscriptionStatus, introBilling,
+        standardMonthlyMinor: evidence?.payment?.type === "subscription" && !evidence.subscription.grantAttemptId
+          ? evidence.payment.metadata?.recurringTerms?.amountMinor ?? Math.round(evidence.payment.amount * 100) : null },
       pendingDowngrade,
     });
   } catch (error) {
@@ -387,7 +418,7 @@ export const createEmployerCheckoutSession = async (
       .randomBytes(4)
       .toString("hex")}`;
 
-    return res.json(await launchSubscriptionCheckout({ role: "employer", account: employer, plan, price: selectedPlan, provider, txRef }));
+    return res.json(await launchSubscriptionCheckout({ retryRef: req.body.retryRef, role: "employer", account: employer, plan, price: selectedPlan, provider, txRef }));
   } catch (error) {
     console.error(
       "EMPLOYER checkout initialization error:",

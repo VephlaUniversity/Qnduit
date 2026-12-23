@@ -3,7 +3,7 @@ import express from "express";
 import {
   createCheckoutSession,
   getMySubscription,
-  // talentFlutterwaveCallback,
+  talentFlutterwaveCallback,
 
   createEmployerCheckoutSession,
   // employerFlutterwaveCallback,
@@ -26,7 +26,7 @@ import { releaseDiscount } from "../controllers/discountReleaseController.js";
 import { stopIntroRenewal } from "../services/introRenewal.js";
 import { getIntroOffer, getSignupIntroStatus, startIntroCheckout } from "../services/introOffer.js";
 
-import { pendingPaymentStatus, refreshPendingPayment } from "../services/pendingPayment.js";
+import { checkExisting, pendingPaymentStatus, refreshPendingPayment } from "../services/pendingPayment.js";
 
 const router = express.Router();
 const introAccess = [protect, authorize("talent", "employer")];
@@ -65,7 +65,7 @@ router.post("/intro-checkout", ...introAccess, async (req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   try {
     const { accepted, termsVersion, renewalPlan, signup } = req.body ?? {};
-    return res.json(await startIntroCheckout({ ...introTarget(req), accepted, termsVersion, renewalPlan, signup: signup === true }));
+    return res.json(await startIntroCheckout({ checkExisting, ...introTarget(req), retryRef: req.body?.retryRef, accepted, termsVersion, renewalPlan, signup: signup === true }));
   } catch (error) {
     if (typeof error.code === "string" && (error.code.startsWith("INTRO_") || error.code === "SUBSCRIPTION_PAYMENT_UNRESOLVED")) {
       return res.status(error.status).json({ code: error.code, message: error.message });
@@ -108,10 +108,7 @@ router.get(
   getMySubscription
 );
 
-/* router.get(
-  "/callback",
-  talentFlutterwaveCallback
-); */
+router.get("/callback", talentFlutterwaveCallback);
 
 // Employers Routes
 

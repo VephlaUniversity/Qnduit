@@ -1,4 +1,4 @@
-import { bachsTalentFeeVersions, introVersion, employerIntroVersion, revisedIntroVersions, bachsEmployerVersions } from "./introConsent.js";
+import { paidTalentVersion, bachsTalentFeeVersions, introVersion, employerIntroVersion, revisedIntroVersions, bachsEmployerVersions } from "./introConsent.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import Talent from "../models/Talent.js";
@@ -59,7 +59,7 @@ export async function loadSubscriptionEvidence({ accountId, role, session = null
     if (invoice) {
       const matches = await adapter.payment.find(filter).select("_id plan provider status type amount currency txRef transactionId paidAt metadata.introCardSetupVerified metadata.introTermsVersion metadata.processingFeeMinor metadata.verifiedGrossMinor").limit(2).session(session).lean();
       payment = matches[0] || null; ambiguousPayment = matches.length > 1;
-    } else payment = await adapter.payment.findOne(filter).select("_id type amount currency metadata.introCardSetupVerified metadata.introTermsVersion metadata.processingFeeMinor metadata.verifiedGrossMinor").session(session).lean();
+    } else payment = await adapter.payment.findOne(filter).select("_id type amount currency metadata.recurringTerms.amountMinor metadata.introCardSetupVerified metadata.introTermsVersion metadata.processingFeeMinor metadata.verifiedGrossMinor").session(session).lean();
   }
   const grant = !invoice && subscription?.provider === "no_charge" && !subscription.lastTxRef &&
     !subscription.lastTransactionId && typeof subscription.grantAttemptId === "string" ?
@@ -106,13 +106,16 @@ export function subscriptionStatusFromEvidence({ account, subscription, payment,
   const validPeriod = periodStart !== null && periodEnd !== null && periodEnd > periodStart && periodStart <= time;
   const verifiedIntro = isIntro && ["flutterwave", "bachs"].includes(subscription?.provider) &&
     Boolean(subscription.lastTxRef && subscription.lastTransactionId) &&
-    payment.currency === "USD" && (usdMinorUnits(payment.amount) === 99 ||
+    payment.currency === "USD" && (usdMinorUnits(payment.amount) === 99 && payment.metadata?.introTermsVersion !== paidTalentVersion ||
       role === "employer" && usdMinorUnits(payment.amount) === 100 &&
       payment.metadata?.introTermsVersion === employerIntroVersion ||
       role === "employer" && subscription.provider === "bachs" && usdMinorUnits(payment.amount) === 100 &&
       bachsEmployerVersions.includes(payment.metadata?.introTermsVersion) &&
       Number.isInteger(payment.metadata.processingFeeMinor) && payment.metadata.processingFeeMinor >= 0 &&
       payment.metadata.verifiedGrossMinor === 100 + payment.metadata.processingFeeMinor ||
+      role === "talent" && subscription.provider === "bachs" && usdMinorUnits(payment.amount) === 100 &&
+      payment.metadata?.introTermsVersion === paidTalentVersion && payment.metadata.processingFeeMinor === 0 &&
+      payment.metadata.verifiedGrossMinor === 100 ||
       role === "talent" && usdMinorUnits(payment.amount) === 0 &&
       payment.metadata?.introCardSetupVerified === true &&
       (payment.metadata.introTermsVersion === introVersion ||

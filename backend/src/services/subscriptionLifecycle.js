@@ -1,3 +1,4 @@
+import { reconcileDuplicateBilling } from "./duplicateBilling.js";
 import { requireNewSubscriptionWithoutBilling } from "./noChargeEligibility.js";
 import mongoose from "mongoose";
 import process from "node:process";
@@ -70,10 +71,52 @@ async function serialized(role, accountId, work, { allowMissingAccount = false }
 export const withSubscriptionLifecycleTransaction = serialized;
 export const subscriptionActivationFingerprint = fingerprint;
 
+// Restore only a closed replacement's own chain. A cancellation advances
+// generation and a successful collection permanently disqualifies the chain.
+async function restoreRetryChain({ role, accountId, Payment, state, session }) {
+  if (!state?.generation || state.pendingPayment) return;
+  const owner = { [role]: accountId, provider: "bachs" };
+  const closed = await Payment.findOne({ ...owner, activationGeneration: state.generation,
+    status: "failed", "metadata.collectionClosed": true, "metadata.retryRoot": { $type: "string" },
+  }).session(session).lean();
+  if (!closed) return;
+  const chain = { ...owner, "metadata.retryRoot": closed.metadata.retryRoot };
+  if (await Payment.exists({ ...chain, status: { $in: ["successful", "refunded"] } }).session(session)) return;
+  const prior = await Payment.findOne({ ...chain, type: closed.type, plan: closed.plan,
+    status: { $in: ["pending", "failed"] }, transactionId: null, paidAt: null,
+    "metadata.replacedBy": { $exists: true }, "metadata.collectionClosed": { $ne: true },
+  }).sort({ activationGeneration: -1 }).session(session).lean();
+  if (!prior) return;
+  if (prior.type === "subscription_intro") {
+    const result = await IntroOfferAttempt.updateOne({ role, account: accountId, payment: prior._id,
+      status: { $in: ["ready", "unconfirmed"] }, replacedBy: prior.metadata.replacedBy },
+      { $unset: { replacedBy: 1 } }, { session });
+    if (!result.matchedCount) return;
+  }
+  await Payment.updateOne({ _id: prior._id }, {
+    $set: { activationGeneration: state.generation,
+      "metadata.originalGeneration": prior.metadata.originalGeneration ?? prior.activationGeneration },
+    $addToSet: { "metadata.closedReplacements": prior.metadata.replacedBy },
+    $unset: { "metadata.replacedBy": 1, "metadata.retryRef": 1 },
+  }, { session });
+  state.pendingPayment = prior._id;
+  await Lifecycle.updateOne({ _id: state._id }, { $set: { pendingPayment: prior._id } }, { session });
+}
+
+export async function releaseClosedCheckout(context, paymentId) {
+  const { state, session } = context;
+  if (String(state.pendingPayment) !== String(paymentId)) return;
+  await Lifecycle.updateOne({ _id: state._id }, { $unset: { pendingPayment: 1 } }, { session });
+  state.pendingPayment = null;
+  await restoreRetryChain(context);
+}
+
 // Call only under the account lifecycle transaction. A provider decline does
 // not close a hosted link. Use durable evidence rather than pendingPayment,
 // which is an activation pointer and can be cleared by cancellation.
 export async function findUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session, exceptPaymentId }) {
+  // Also repair chains closed before restoration was introduced.
+  await restoreRetryChain({ role, accountId, Payment, state, session });
   const recognized = [
     { activationGeneration: { $type: "number" } },
     { "metadata.introRenewalRef": { $exists: true } },
@@ -85,6 +128,8 @@ export async function findUnresolvedSubscriptionPayment({ role, accountId, Payme
   return Payment.findOne({
     [role]: accountId, provider: { $in: ["flutterwave", "bachs"] },
     _id: { $nin: rejectedIntroPayments, ...(exceptPaymentId ? { $ne: exceptPaymentId } : {}) },
+    "metadata.replacedBy": { $exists: false },
+    "metadata.duplicateBilling": { $nin: ["canceled", "cancel_at_period_end"] },
     "metadata.collectionClosed": { $ne: true },
     $and: [
       { $or: recognized },
@@ -115,7 +160,7 @@ export async function hasUnresolvedSubscriptionPayment(context) {
     role, account: accountId,
     ...(exceptPaymentId ? { payment: { $ne: exceptPaymentId } } : {}),
     $or: [
-      { status: { $in: ["initializing", "ready", "unconfirmed"] } },
+      { replacedBy: { $exists: false }, status: { $in: ["initializing", "ready", "unconfirmed"] } },
       { "renewal.pendingRef": { $type: "string" } },
     ],
   }).session(session));
@@ -127,7 +172,43 @@ export async function requireNoUnresolvedSubscriptionPayment(context) {
   }
 }
 
+// Consume the refresh permission under the account lock. A replacement changes
+// checkout selection only. Every provider reference remains independently payable.
+export async function replaceCheckout({ role, accountId, Payment, state, session }, { retryRef, provider, type, plan, txRef, renewalPlan, amount, currency }) {
+  if (retryRef === undefined) return {};
+  const stale = () => failure(409, "SUBSCRIPTION_PAYMENT_UNRESOLVED", "Refresh payment status again before retrying.");
+  if (typeof retryRef !== "string" || !retryRef || provider !== "bachs" || !state.pendingPayment) throw stale();
+  const prior = await Payment.findOneAndUpdate({
+    _id: state.pendingPayment, [role]: accountId, provider, type, plan,
+    ...(type === "subscription" && { currency, amount: role === "talent" && amount === 5.99
+      ? { $in: [1.99, amount] } : amount }),
+    status: { $in: ["pending", "failed"] }, activationGeneration: state.generation,
+    "metadata.retryRef": retryRef, "metadata.collectionClosed": { $ne: true },
+    "metadata.replacedBy": { $exists: false },
+  }, { $set: { "metadata.replacedBy": txRef }, $unset: { "metadata.retryRef": 1 } }, { session });
+  if (!prior) throw stale();
+  const retryRoot = prior.metadata?.retryRoot ?? prior.txRef;
+  await Payment.updateOne({ _id: prior._id }, { $set: { "metadata.retryRoot": retryRoot } }, { session });
+  if (type === "subscription_intro") {
+    const updated = await IntroOfferAttempt.updateOne({ _id: prior.txRef, payment: prior._id, role, account: accountId,
+      "consent.renewalPlan": renewalPlan,
+      status: { $in: ["ready", "unconfirmed"] } }, { $set: { replacedBy: txRef } }, { session });
+    if (!updated.matchedCount) throw stale();
+  }
+  return { retryRoot };
+}
+
+export async function canActivateCheckout(payment, { Payment, state, session }) {
+  if (payment.activationGeneration === state.generation && String(state.pendingPayment) === String(payment._id)) return true;
+  const root = payment.metadata?.retryRoot;
+  if (!root || !state.pendingPayment || !payment.metadata.replacedBy) return false;
+  return Boolean(await Payment.exists({ _id: state.pendingPayment, activationGeneration: state.generation,
+    "metadata.retryRoot": root, status: { $in: ["pending", "failed"] } }).session(session));
+}
+
 export async function initiateSubscriptionCheckout({
+  retryRef,
+  checkExisting,
   role,
   accountId,
   plan,
@@ -174,6 +255,9 @@ export async function initiateSubscriptionCheckout({
       .select("generation")
       .lean()
   );
+
+  const existing = provider === "bachs" && retryRef === undefined
+    ? await checkExisting?.({ role, accountId, type: "subscription", plan }) : null;
 
   return serialized(
     role,
@@ -244,6 +328,20 @@ export async function initiateSubscriptionCheckout({
         );
       }
 
+      if (existing) {
+        const match = String(state.pendingPayment) === String(existing.payment._id) &&
+          await Payment.exists({ _id: state.pendingPayment, [role]: accountId, provider, plan, amount, currency,
+            type: "subscription", activationGeneration: state.generation, status: { $in: ["pending", "failed"] },
+            providerCheckoutId: existing.payment.providerCheckoutId, txRef: existing.payment.txRef,
+            "metadata.providerProductId": providerProductId.trim(), "metadata.collectionClosed": { $ne: true },
+            "metadata.replacedBy": { $exists: false },
+          }).session(session);
+        if (!match) throw failure(409, "SUBSCRIPTION_CHECKOUT_STALE", "Refresh payment status before continuing.");
+        await requireNoUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session, exceptPaymentId: state.pendingPayment });
+        return { success: true, reused: true, provider, checkoutUrl: existing.checkoutUrl, txRef: existing.payment.txRef };
+      }
+      const retry = await replaceCheckout({ role, accountId, Payment, state, session },
+        { retryRef, provider, type: "subscription", plan, txRef, amount, currency });
       await requireNoUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session });
 
       const nextGeneration = generation(state) + 1;
@@ -268,7 +366,10 @@ export async function initiateSubscriptionCheckout({
             metadata: {
               [role + "Id"]: String(accountId),
               plan,
-              ...providerMetadata,
+              ...providerMetadata, ...retry,
+              // The provider request times out at 20s. Bound the guard in case
+              // this process exits before saving its response.
+              ...(provider === "bachs" && { launchingUntil: new Date(Date.now() + 30000) }),
             },
           },
         ],
@@ -606,6 +707,7 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       payment.metadata = {
         ...(payment.metadata || {}),
         bachsCollectionStatus: transaction.status,
+        ...(transaction.providerSubscriptionId && { bachsSubscriptionId: transaction.providerSubscriptionId }),
 
         ...(transaction.providerCustomerId
           ? {
@@ -644,16 +746,21 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       reason = "invalid_checkout_evidence";
     }
     else if (payment.type !== "subscription") reason = "not_explicit_checkout";
-    else if (payment.activationGeneration !== generation(state) || String(state.pendingPayment || "") !== String(payment._id)) reason = "superseded_checkout";
+    else if (!await canActivateCheckout(payment, { Payment, state, session })) {
+      reason = payment.metadata?.retryRoot && await Payment.exists({ [role]: accountId,
+        "metadata.retryRoot": payment.metadata.retryRoot, activationOutcome: "activated" }).session(session)
+        ? "duplicate_checkout" : "superseded_checkout";
+    }
     else if (account?.accountStatus !== "active" || !account.isVerified) reason = "account_unavailable";
     else if (!validUpgrade && current) {
       const evidence = await loadSubscriptionEvidence({ role, accountId, session });
       if (subscriptionStatusFromEvidence(evidence, { role, now }).paidEligible) reason = "newer_or_existing_activation";
     }
+    if (reason === "duplicate_checkout") payment.set("metadata.duplicateBilling", "pending");
     payment.activationOutcome = reason || "activated";
     await payment.save({ session });
     if (reason) {
-      if (discounted) {
+      if (discounted || payment.metadata?.retryRoot) {
         await Charge.updateOne(
           { _id: `${provider}:${transaction.id}` },
           { $set: { outcome: reason } },
@@ -736,6 +843,7 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
     await recordSubscriptionConfirmation({ role, account, payment, subscription, session });
     return { recorded: true, activated: true, reason: "activated" };
   }, { allowMissingAccount: Boolean(owner.metadata?.discountCheckoutAttemptId) });
+  if (result.reason === "duplicate_checkout") await reconcileDuplicateBilling(role, paymentId);
   // withTransaction has committed before any provider call. Replays can recover
   // an existing pending event but never create emails for legacy activations.
   if (result.activated) {

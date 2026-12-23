@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion as Motion, AnimatePresence } from "framer-motion";
 
 const fadeUp = {
   initial: { opacity: 0, y: 24 },
@@ -44,7 +44,7 @@ export const FAQSection = () => {
       {
         question: "How do I get discovered by employers?",
         answer:
-          "Complete your profile, upgrade to a Public Listing for $1.99/month, and stay active on the platform. Featured profiles get 10x more visibility.",
+          "Complete your profile, upgrade to a Public Listing for $5.99/month, and stay active on the platform. Featured profiles get 10x more visibility.",
       },
       {
         question: "Can I apply to jobs for free?",
@@ -69,14 +69,14 @@ export const FAQSection = () => {
   return (
     <section className="max-w-4xl mx-auto px-6 lg:px-8 py-20">
       {/* Header */}
-      <motion.div
+      <Motion.div
         className="text-center mb-16"
         variants={staggerContainer}
         initial="initial"
         whileInView="animate"
         viewport={{ once: true, amount: 0.3 }}
       >
-        <motion.h2
+        <Motion.h2
           id="faq-section"
           variants={fadeUp}
           transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
@@ -85,9 +85,9 @@ export const FAQSection = () => {
           Everything You Need to
           <br />
           Know to Get Started
-        </motion.h2>
+        </Motion.h2>
 
-        <motion.div
+        <Motion.div
           variants={fadeUp}
           transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
           className="flex items-center justify-center mb-12"
@@ -122,12 +122,12 @@ export const FAQSection = () => {
           >
             For Talents
           </span>
-        </motion.div>
-      </motion.div>
+        </Motion.div>
+      </Motion.div>
 
       {/* FAQ Items */}
       <AnimatePresence mode="wait">
-        <motion.div
+        <Motion.div
           key={faqToggle ? "talents" : "employers"}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -136,7 +136,7 @@ export const FAQSection = () => {
           className="space-y-4"
         >
           {currentFaqData.map((faq, index) => (
-            <motion.div
+            <Motion.div
               key={`${faqToggle ? "t" : "e"}-${index}`}
               initial={{ opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
@@ -156,7 +156,7 @@ export const FAQSection = () => {
                 className="w-full p-6 text-left flex items-center justify-between transition-colors rounded-2xl cursor-pointer"
               >
                 <span className="text-lg font-medium">{faq.question}</span>
-                <motion.svg
+                <Motion.svg
                   animate={{ rotate: expandedFaq === index ? 180 : 0 }}
                   transition={{ duration: 0.25, ease: "easeInOut" }}
                   className="w-6 h-6 text-gray-400 flex-shrink-0 ml-4"
@@ -170,12 +170,12 @@ export const FAQSection = () => {
                     strokeWidth={2}
                     d="M19 9l-7 7-7-7"
                   />
-                </motion.svg>
+                </Motion.svg>
               </button>
 
               <AnimatePresence initial={false}>
                 {expandedFaq === index && (
-                  <motion.div
+                  <Motion.div
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: "auto", opacity: 1 }}
                     exit={{ height: 0, opacity: 0 }}
@@ -183,16 +183,16 @@ export const FAQSection = () => {
                     className="overflow-hidden"
                   >
                     <p className="text-gray-300 px-6 pb-6">{faq.answer}</p>
-                  </motion.div>
+                  </Motion.div>
                 )}
               </AnimatePresence>
-            </motion.div>
+            </Motion.div>
           ))}
-        </motion.div>
+        </Motion.div>
       </AnimatePresence>
 
       {/* Contact Box */}
-      <motion.div
+      <Motion.div
         className="mt-12 bg-transparent border border-gray-400 rounded-2xl p-6 flex flex-col md:flex-row items-center justify-between gap-4"
         initial={{ opacity: 0, y: 24 }}
         whileInView={{ opacity: 1, y: 0 }}
@@ -211,7 +211,7 @@ export const FAQSection = () => {
         >
           Contact Us
         </Link>
-      </motion.div>
+      </Motion.div>
     </section>
   );
 };
