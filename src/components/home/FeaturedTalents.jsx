@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { MapPin } from "lucide-react";
 import { Link } from "react-router-dom";
-import { motion } from "framer-motion";
+import { motion as Motion } from "framer-motion";
 import axios from "axios";
 import { API_BASE_URL } from "../utils/api";
 
@@ -147,7 +147,7 @@ export const FeaturedTalents = () => {
     <section className="max-w-7xl mx-auto px-6 lg:px-8 py-12 overflow-hidden">
       <style>{marqueeCss}</style>
       {/* Heading */}
-      <motion.h2
+      <Motion.h2
         className="text-4xl lg:text-5xl text-center mb-12 text-white"
         initial={{ opacity: 0, y: 24 }}
         whileInView={{ opacity: 1, y: 0 }}
@@ -155,7 +155,7 @@ export const FeaturedTalents = () => {
         transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
       >
         Featured Talents
-      </motion.h2>
+      </Motion.h2>
 
       {loading && (
         <div
@@ -179,7 +179,7 @@ export const FeaturedTalents = () => {
 
       {/* Top Row */}
       {hasTalents && (
-        <motion.div
+        <Motion.div
           className="mb-6"
           initial={{ opacity: 0 }}
           whileInView={{ opacity: 1 }}
@@ -187,12 +187,12 @@ export const FeaturedTalents = () => {
           transition={{ duration: 0.6, ease: "easeOut" }}
         >
           <MarqueeRow talents={rowTalents} label="top" />
-        </motion.div>
+        </Motion.div>
       )}
 
       {/* Bottom Row */}
       {hasTalents && (
-        <motion.div
+        <Motion.div
           className="hidden md:block mb-16"
           initial={{ opacity: 0 }}
           whileInView={{ opacity: 1 }}
@@ -204,7 +204,7 @@ export const FeaturedTalents = () => {
             reverse
             label="bottom"
           />
-        </motion.div>
+        </Motion.div>
       )}
 
       {/* Link to the full public directory */}
@@ -218,14 +218,14 @@ export const FeaturedTalents = () => {
       </div>
 
       {/* Promotional Section */}
-      <motion.div
+      <Motion.div
         className="text-center mt-16"
         variants={staggerContainer}
         initial="initial"
         whileInView="animate"
         viewport={{ once: true, amount: 0.4 }}
       >
-        <motion.p
+        <Motion.p
           variants={fadeUp}
           transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
           className="text-2xl lg:text-3xl text-gray-300 mb-8"
@@ -233,11 +233,11 @@ export const FeaturedTalents = () => {
           The most affordable career move you'll make all
           <br className="hidden md:block" /> year.
           <span className="text-2xl lg:text-3xl text-[#F5C518]">
-            &nbsp;Boost your profile for just $1.99/month.
+            &nbsp;Boost your profile for just $5.99/month.
           </span>
-        </motion.p>
+        </Motion.p>
 
-        <motion.div
+        <Motion.div
           variants={fadeUp}
           transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
         >
@@ -245,10 +245,10 @@ export const FeaturedTalents = () => {
             to="/pricing"
             className="inline-block border border-gray-600 text-white px-8 py-3 rounded-full hover:bg-gray-800 transition-colors"
           >
-            Boost profile for $1.99 →
+            Boost profile for $5.99 →
           </Link>
-        </motion.div>
-      </motion.div>
+        </Motion.div>
+      </Motion.div>
     </section>
   );
 };

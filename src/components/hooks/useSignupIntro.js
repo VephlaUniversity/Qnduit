@@ -32,7 +32,7 @@ const dashboardNotices = {
   cancelled: "Checkout was cancelled.",
   declined: "Checkout was declined.",
   reconciliation: "We’re reviewing your checkout.",
-  inactive: "This checkout no longer grants trial access.",
+  inactive: "This checkout no longer grants introductory access.",
 };
 
 export function useSignupIntro(role, owner, planStep, { signup = true, refresh } = {}) {

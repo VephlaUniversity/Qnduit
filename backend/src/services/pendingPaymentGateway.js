@@ -53,7 +53,7 @@ export async function readBachsPendingPayment(payment, checkoutUrl) {
   if (!payment.providerCheckoutId) return { status: "unconfirmed" };
   const checkout = await getBachsCheckoutSession(payment.providerCheckoutId);
   if (checkout?.checkout_id !== payment.providerCheckoutId || checkout.reference !== payment.txRef) return { status: "unconfirmed" };
-  const terminal = ["expired", "cancelled"].includes(checkout.status) && checkout.subscription == null;
+  const terminal = ["expired", "cancelled", "canceled", "failed"].includes(checkout.status) && checkout.subscription == null;
   const open = checkout.status === "open" && checkout.subscription == null;
   const link = checkout.checkout_url ?? checkoutUrl;
   const resumable = open && isIntroCheckoutUrl("bachs", link);
@@ -65,12 +65,13 @@ export async function readBachsPendingPayment(payment, checkoutUrl) {
         charge.reference !== payment.txRef) return { status: "unconfirmed" };
     const status = charge.status?.toLowerCase();
     if (usdMinorUnits(charge.amount_paid) === 0) {
-      if (terminal && ["failed", "expired", "cancelled"].includes(status) &&
-          [null, "failed", "canceled"].includes(checkout.payment_status)) return { status: "closed" };
+      if (terminal && ["failed", "expired", "cancelled", "canceled"].includes(status) &&
+          [null, "failed", "canceled"].includes(checkout.payment_status)) return { status: "closed", outcome: checkout.status };
       // Sandbox also creates an unpaid payment record as soon as a checkout opens.
-      if (resumable && ["open", "created", "failed", "expired", "cancelled"].includes(status) &&
+      if (open && ["open", "created", "failed", "expired", "cancelled"].includes(status) &&
           [null, "failed", "requires_payment_method"].includes(checkout.payment_status)) {
-        return { status: "open", checkoutUrl: link };
+        return { ...(resumable ? { status: "open", checkoutUrl: link } : { status: "unconfirmed" }),
+          failedCharge: status === "failed" ? chargeId : undefined };
       }
     }
     if (status !== "succeeded" || checkout.status !== "completed") return { status: "processing" };
@@ -81,11 +82,12 @@ export async function readBachsPendingPayment(payment, checkoutUrl) {
     return { status: "successful", transaction: {
       provider: "bachs", id: chargeId, tx_ref: charge.reference, checkoutId: checkout.checkout_id,
       status: "successful", amount: charge.amount, currency: charge.currency,
+      providerSubscriptionId: checkout.subscription?.subscription_id ?? checkout.subscription?.id,
       productCart: checkout.product_cart ?? checkout.products ?? charge.line_items,
       providerCustomerId: checkout.customer?.customer_id ?? checkout.customer?.id,
     } };
   }
-  if (terminal && [null, "canceled", "requires_payment_method"].includes(checkout.payment_status)) return { status: "closed" };
+  if (terminal && [null, "canceled", "failed", "requires_payment_method"].includes(checkout.payment_status)) return { status: "closed", outcome: checkout.status };
   if (resumable && [null, "requires_payment_method"].includes(checkout.payment_status)) {
     return { status: "open", checkoutUrl: link };
   }

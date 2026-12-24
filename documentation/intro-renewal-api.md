@@ -8,7 +8,9 @@ subscriptions.
 
 - `GET /api/payments/intro-offer` returns `available: false` when ineligible
   or the merchant capability is disabled. Talent receives `terms` for
-  two free days of Public Listing, followed by USD 1.99 monthly. Employer
+  USD 1.00 upfront for 48 hours of Public Listing, followed by USD 5.99
+  monthly. Standard Public Listing costs USD 5.99 monthly from checkout.
+  Existing free Intro and USD 1.99 renewals keep their accepted terms. Employer
   receives `renewalOptions` for Bronze, Silver and Platinum. All Employer
   options for new Bachs checkouts use a USD 1.00 base price plus any
   Bachs-quoted buyer processing fee for 48 hours of Platinum. The first
@@ -54,7 +56,11 @@ selector and the new-checkout switches.
   The worker verifies each charge by its original transaction reference.
   [Tokenization](https://developer.flutterwave.com/docs/recurring-payments/card-tokenization)
   and [verification](https://developer.flutterwave.com/docs/transaction-verification).
-- **Bachs** uses the native mixed-cart checkout for new Employer Intro.
+- **Bachs** uses native mixed-cart checkout for new Talent and Employer Intro.
+  Talent requires merchant-paid fees, a dedicated one-time fee product
+  and a separate monthly product with a two-day trial. The standard product
+  must have no trial. Historical attempts retain their original product IDs.
+  Only verified paid invoices extend native access.
   The first product is the USD 1.00 one-time item and the second is the
   selected USD monthly product with a two-day trial. The adapter saves
   the checkout-specific hosted USD card quote and verifies the original
@@ -163,6 +169,15 @@ billing integration has been verified without fixture overrides.
 Cross-provider card identity remains unverified.
 
 ### Deployment boundaries
+
+Talent uses separate IDs in each environment. Set
+`BACHS_TALENT_PUBLIC_PRODUCT_ID` for standard checkout,
+`BACHS_INTRO_TALENT_FEE_PRODUCT_ID` for the one-time charge and
+`BACHS_INTRO_TALENT_PUBLIC_PRODUCT_ID` for deferred monthly billing.
+Keep legacy products and saved agreements intact. Confirm signed delivery of
+payment_method.saved, checkout.completed, checkout.expired, collection.succeeded,
+collection.failed, customer.subscription.created/updated/deleted, invoice.paid
+and invoice.payment_failed before enabling new purchases.
 
 The Bachs Employer adapter requires four separate Bachs catalog products.
 

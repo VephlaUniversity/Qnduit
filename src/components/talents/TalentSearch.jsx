@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { motion as Motion } from "framer-motion";
 import { JobSearchForm } from "../home/JobsSearchForm";
 import { Link } from "react-router-dom";
 
@@ -17,14 +17,14 @@ export const TalentSearch = () => {
     <section>
       <JobSearchForm />
 
-      <motion.div
+      <Motion.div
         className="text-center mt-16"
         variants={staggerContainer}
         initial="initial"
         whileInView="animate"
         viewport={{ once: true, amount: 0.4 }}
       >
-        <motion.p
+        <Motion.p
           variants={fadeUp}
           transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
           className="text-2xl lg:text-3xl text-gray-300 mb-8"
@@ -32,11 +32,11 @@ export const TalentSearch = () => {
           Want employers to find you instead?
           <br className="hidden md:block" />
           <span className="text-2xl lg:text-3xl text-[#F5C518]">
-            &nbsp;Upgrade for just $1.99/month.
+            &nbsp;Upgrade for just $5.99/month.
           </span>
-        </motion.p>
+        </Motion.p>
 
-        <motion.div
+        <Motion.div
           variants={fadeUp}
           transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
         >
@@ -44,10 +44,10 @@ export const TalentSearch = () => {
             to="/pricing"
             className="inline-block border border-gray-600 text-white px-8 py-3 rounded-full hover:bg-gray-800 transition-colors"
           >
-            Boost profile for $1.99 →
+            Boost profile for $5.99 →
           </Link>
-        </motion.div>
-      </motion.div>
+        </Motion.div>
+      </Motion.div>
     </section>
   );
 };

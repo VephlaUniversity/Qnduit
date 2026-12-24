@@ -181,7 +181,7 @@ const questions = [
   ],
   [
     "When will I be charged?",
-    "If you’re eligible for the introductory offer, your first two days are free. After that, $1.99 is charged automatically each month until you cancel. The standard plan is $1.99 per month from checkout.",
+    "If you’re eligible for the introductory offer, you pay $1.00 USD upfront for 48 hours. After that, $5.99 USD is charged automatically each month until you cancel. The standard plan is $5.99 USD per month from checkout.",
   ],
   [
     "How do I manage or cancel my subscription?",
@@ -266,7 +266,7 @@ function Pricing({ plan }) {
   const { isAuthenticated } = useAuth();
   const { active, terms, monthly, offer, seconds } = plan;
   const intro = !isAuthenticated || Boolean(terms);
-  const renewal = monthly ?? "$1.99";
+  const renewal = monthly ?? "$5.99";
   const countdown =
     seconds > 0
       ? [
@@ -279,7 +279,7 @@ function Pricing({ plan }) {
   const lines = intro
     ? [
         `Then ${renewal}/month, charged automatically until cancelled`,
-        "Cancel within 2 days to avoid the first monthly charge.",
+        "Cancel before the 48 hours end to avoid the first monthly charge.",
       ]
     : active
       ? ["View your subscription and billing details in My Plan."]
@@ -359,7 +359,7 @@ function Pricing({ plan }) {
               {intro || monthly ? (
                 <>
                   <strong className="text-[56px] leading-none tracking-tight text-white">
-                    {intro ? (terms ? offer.initial("public") : "$0") : monthly}
+                    {intro ? (terms ? offer.initial("public") : "$1.00") : monthly}
                   </strong>
                   {intro ? "today" : "/month"}
                 </>

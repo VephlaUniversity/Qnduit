@@ -204,7 +204,10 @@ export const TalentMyPlan = () => {
             alwaysActive
             showPayLater={false}
             freeCtaText={live ? "Free Account" : "Your Current Plan"}
-            publicPriceContent={introBilling && <IntroBillingPrice billing={introBilling} introActive={introActive} />}
+            publicPriceContent={introBilling ? <IntroBillingPrice billing={introBilling} introActive={introActive} />
+              : live && subscriptionStatus?.standardMonthlyMinor != null
+                ? <span className="text-3xl font-bold text-white">${(subscriptionStatus.standardMonthlyMinor / 100).toFixed(2)} USD/month</span>
+                : undefined}
             publicCtaText={introActive && live ? (introBilling.priceMinor === 0 ? "Free trial active" : "Intro active") : live ? "Active ✓" : "List My Profile Here →"}
           />
         </>

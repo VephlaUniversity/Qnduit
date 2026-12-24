@@ -56,6 +56,26 @@ const validateId = (value, label) => {
   return encodeURIComponent(value.trim());
 };
 
+export async function retryBachsNetworkRequest(request) {
+  try {
+    return await request();
+  } catch (error) {
+    if (!["ECONNABORTED", "ETIMEDOUT", "ECONNRESET", "EAI_AGAIN"].includes(error.code)) throw error;
+    return request();
+  }
+}
+
+export async function getBachsSavedMethodEvents() {
+  const client = getBachsClient();
+  const { data } = await client.get("/webhooks/events", { params: { limit: 100 } });
+  return (data?.items ?? []).filter(event => event.event_type === "payment_method.saved");
+}
+
+export async function getBachsEvent(eventId) {
+  const { data } = await getBachsClient().get("/webhooks/events/" + validateId(eventId, "Bachs event ID"));
+  return data?.payload;
+}
+
 // Create a hosted checkout session.
 export const createBachsCheckoutSession = async (
   payload,
@@ -65,7 +85,7 @@ export const createBachsCheckoutSession = async (
     throw new TypeError("A persistent Bachs idempotency key is required.");
   }
 
-  const response = await getBachsClient().post(
+  const response = await retryBachsNetworkRequest(() => getBachsClient().post(
     "/checkout-sessions",
     payload,
     {
@@ -73,7 +93,7 @@ export const createBachsCheckoutSession = async (
         "Idempotency-Key": idempotencyKey,
       },
     }
-  );
+  ));
 
   const checkout = response.data;
 
@@ -93,6 +113,11 @@ export async function createBachsCustomer(payload, idempotencyKey) {
     headers: { "Idempotency-Key": idempotencyKey },
   });
   return response.data;
+}
+
+export async function getBachsProduct(productId) {
+  const { data } = await getBachsClient().get("/products/" + validateId(productId, "Bachs product ID"));
+  return data;
 }
 
 export async function getBachsFeePreference() {

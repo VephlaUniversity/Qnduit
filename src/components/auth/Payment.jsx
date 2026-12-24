@@ -41,8 +41,12 @@ export const Payment = () => {
   const owner = useIntroOwner(userType);
   const pendingPayment = usePendingPayment(owner, ({ status }) => {
     setError("");
+    if (status === "successful") {
+      navigate(userType === "talent" ? "/talent-dashboard/my-plan" : "/dashboard/packages", { replace: true });
+      return;
+    }
     void payment.refreshSaved();
-    if (status === "successful" && userType === "talent") subscriptionState.refresh();
+    if (status === "duplicate" && userType === "talent") subscriptionState.refresh();
   });
   const { probe } = pendingPayment;
   useEffect(() => {
@@ -116,7 +120,7 @@ export const Payment = () => {
 
       const response = await axios.post(
         `${API_BASE_URL}${endpoint}`,
-        { plan },
+        { plan, ...(userType === "talent" && { expectedMinor: fullPrice }) },
         {
           headers: {
             Authorization: `Bearer ${owner?.token}`,
@@ -188,7 +192,7 @@ export const Payment = () => {
 
               <div className="flex justify-between">
                 <span className="text-gray-700">{confirmedGrant ? "Access" : "Billing"}</span>
-                <span className="text-gray-900 font-semibold">{noCharge ? "One month" : "Monthly"}</span>
+                <span className="text-gray-900 font-semibold">{resumed?.intro ? "48-hour Intro" : noCharge ? "One month" : "Monthly"}</span>
               </div>
               {confirmedGrant ? <div className="flex justify-between">
                 <span className="text-gray-700">Total</span>
@@ -210,7 +214,7 @@ export const Payment = () => {
             {!confirmedGrant && <div className="mt-8 p-4 bg-blue-50 rounded-lg">
               <p className="text-sm text-gray-600">
                 <span className="font-semibold">{summaryPlan || "No plan selected"}</span>
-                {" "} - Monthly subscription
+                {resumed?.intro && Number.isInteger(resumed.renewalMinor) ? ` · Then $${(resumed.renewalMinor / 100).toFixed(2)} USD/month` : " - Monthly subscription"}
               </p>
 
               <p className="text-xs text-gray-500 mt-2">
@@ -256,12 +260,10 @@ export const Payment = () => {
                 Secure Checkout
               </h2>
 
-              <p className="text-sm text-gray-600 mb-6">
-                {earlierPayment
-                  ? "Resolve your earlier payment before starting another checkout."
-                  : noCharge ? "This discount covers one subscription period."
+              {!earlierPayment && <p className="text-sm text-gray-600 mb-6">
+                {noCharge ? "This discount covers one subscription period."
                     : provider ? `Continue to ${provider} to complete your payment securely.` : "Checking payment provider…"}
-              </p>
+              </p>}
 
               {userType === "talent" && subscriptionState.error && <p role="alert" className="text-red-600 mb-4">{subscriptionState.error} <button type="button" onClick={subscriptionState.refresh}>Try again</button></p>}
               {error && (

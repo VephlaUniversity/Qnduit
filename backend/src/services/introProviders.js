@@ -1,7 +1,7 @@
 import axios from "axios";
 import flutterwave from "../utils/flutterwave.js";
 import {
-  createBachsCheckoutSession, createBachsCustomer, getBachsFeePreference, createBachsSavedCardCharge, getBachsCheckoutSession, getBachsPayment, getBachsSubscription, findBachsSubscriptionsForCheckout,
+  retryBachsNetworkRequest, createBachsCheckoutSession, createBachsCustomer, getBachsFeePreference, createBachsSavedCardCharge, getBachsCheckoutSession, getBachsPayment, getBachsSubscription, findBachsSubscriptionsForCheckout,
 } from "../utils/bachs.js";
 import { usdMinorUnits } from "../utils/subscriptionPrice.js";
 import { isFlutterwaveHostedCheckoutUrl } from "./discountCheckoutGateway.js";
@@ -62,17 +62,22 @@ export async function verifyBachsIntroPayment(id) {
 // and belongs to the customer bound to this attempt.
 export function createBachsIntroMerchant({
   verifyAgreement, resolveChargeId, automaticRenewalConfirmed,
-  noChargeCardSetupConfirmed, nativeTalentProductId, nativeEmployerProducts, employerFeeProductId, isRetryableDecline = () => false,
+  noChargeCardSetupConfirmed, nativeTalentProductId, talentFeeProductId, nativeEmployerProducts, employerFeeProductId, isRetryableDecline = () => false,
 }) {
   return {
-    provider: "bachs", noChargeCardSetupConfirmed, nativeTalentProductId,
+    provider: "bachs", noChargeCardSetupConfirmed, nativeTalentProductId, talentFeeProductId,
     nativeEmployerProducts, employerFeeProductId,
     automaticRenewalConfirmed: automaticRenewalConfirmed === true && typeof verifyAgreement === "function",
     checkout: {
       async start({ txRef, email, redirectUrl, terms, bindCustomer, bachsTrialProductId }) {
+        if (terms.role === "talent") {
+          if (!talentFeeProductId || !nativeTalentProductId || nativeTalentProductId !== bachsTrialProductId ||
+              await getBachsFeePreference() !== "org_pays") return { state: "rejected" };
+          return startPaidIntro({ txRef, email, redirectUrl, terms, bachsTrialProductId, feeProductId: talentFeeProductId });
+        }
         if (terms.role === "employer" && bachsTrialProductId && employerFeeProductId) {
           if (nativeEmployerProducts?.[terms.renewalPlan] !== bachsTrialProductId) return { state: "rejected" };
-          return startBachsEmployerIntro({ txRef, email, redirectUrl, terms, bachsTrialProductId, employerFeeProductId });
+          return startPaidIntro({ txRef, email, redirectUrl, terms, bachsTrialProductId, feeProductId: employerFeeProductId });
         }
         const customer = await createBachsCustomer({ email, metadata: { intro_ref: txRef } }, `${txRef}-customer`);
         if (!customer?.customer_id) return { state: "unconfirmed" };
@@ -87,7 +92,9 @@ export function createBachsIntroMerchant({
             : { save_payment_method: true, ...(terms.initialMinor ? {
               pricing: { currency: "USD", amount: (terms.initialMinor / 100).toFixed(2) },
             } : {}) }),
-          success_url: redirectUrl, cancel_url: cancelUrl.href,
+          ...(!(process.env.BACHS_API_KEY?.startsWith("sk_sandbox_") &&
+            ["localhost", "127.0.0.1", "[::1]"].includes(cancelUrl.hostname)) &&
+            { success_url: redirectUrl, cancel_url: cancelUrl.href }),
         }, { idempotencyKey: `${txRef}-checkout` });
         return { state: "ready", checkoutUrl: checkout.checkout_url, providerCheckoutId: checkout.checkout_id };
       },
@@ -97,11 +104,11 @@ export function createBachsIntroMerchant({
         if (["cancelled", "expired"].includes(checkout.status) &&
             checkout.charge == null && checkout.subscription == null &&
             ([null, "canceled"].includes(checkout.payment_status) ||
-              attempt.bachsTrialProductId && checkout.payment_status === "requires_payment_method")) return { status: "closed" };
+              attempt.bachsTrialProductId && checkout.payment_status === "requires_payment_method")) return { status: "closed", outcome: checkout.status };
         if (attempt.bachsTrialProductId) {
           if (checkout.status !== "completed") return null;
-          if (attempt.role === "employer") {
-            return verifyBachsEmployerIntro({ checkout, attempt, verifyAgreement, savedEvidence, bindCustomer });
+          if (attempt.role === "employer" || attempt.bachsIntroFeeProductId) {
+            return verifyPaidIntro({ checkout, attempt, verifyAgreement, savedEvidence, bindCustomer });
           }
           return verifyBachsNativeTrial({ checkout, attempt, verifyAgreement, savedEvidence });
         }
@@ -225,7 +232,7 @@ async function verifyBachsNativeSubscription({ checkout, attempt, verifyAgreemen
     return blocked("subscription.trial_end");
   if (Date.parse(subscription.next_billed_at) !== end) return blocked("subscription.next_billed_at");
   if (end <= Date.now()) return blocked("subscription.trial_end");
-  const agreement = await verifyAgreement({ checkout, attempt, savedEvidence });
+  const agreement = await verifyAgreement({ checkout, attempt, savedEvidence, methodId: subscription.payment_method_id });
   if (!agreement) return blocked("payment_method.saved linked to checkout customer");
   if (agreement.unavailable) return blocked("payment_method.saved ambiguous payment method");
   if (!agreement.paymentMethodId) return blocked("payment_method.saved.payment_method_id");
@@ -238,7 +245,7 @@ async function verifyBachsNativeSubscription({ checkout, attempt, verifyAgreemen
 }
 
 
-function matchesEmployerCheckout(checkout, terms) {
+function matchesPaidCheckout(checkout, terms) {
   const recurring = checkout.recurring;
   return checkout.mode === "subscription" && checkout.currency === terms.currency &&
     usdMinorUnits(checkout.subtotal) === terms.initialMinor &&
@@ -247,41 +254,44 @@ function matchesEmployerCheckout(checkout, terms) {
     recurring.trial_interval === "day" && recurring.trial_interval_count * 24 === terms.introHours;
 }
 
-async function startBachsEmployerIntro({ txRef, email, redirectUrl, terms, bachsTrialProductId, employerFeeProductId }) {
+async function startPaidIntro({ txRef, email, redirectUrl, terms, bachsTrialProductId, feeProductId }) {
   const cancel = new URL(redirectUrl);
   cancel.searchParams.set("cancelled", "1");
   const created = await createBachsCheckoutSession({
     customer: { email }, reference: txRef, payment_method_types: ["USD_CARD"], billing_currency: terms.currency,
-    product_cart: [{ product_id: employerFeeProductId, quantity: 1 }, { product_id: bachsTrialProductId, quantity: 1 }],
-    success_url: redirectUrl, cancel_url: cancel.href,
+    product_cart: [{ product_id: feeProductId, quantity: 1 }, { product_id: bachsTrialProductId, quantity: 1 }],
+    ...(!(process.env.BACHS_API_KEY?.startsWith("sk_sandbox_") &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(cancel.hostname)) &&
+      { success_url: redirectUrl, cancel_url: cancel.href }),
   }, { idempotencyKey: `${txRef}-checkout` });
   const providerCheckoutId = created.checkout_id;
   try {
     const hosted = new URL(created.checkout_url);
     const token = hosted.pathname.match(/^\/c\/([A-Za-z0-9_-]+)\/?$/)?.[1];
     if (!token || !isIntroCheckoutUrl("bachs", hosted.href)) return { state: "unconfirmed", providerCheckoutId };
-    const checkout = await getBachsCheckoutSession(providerCheckoutId);
+    const checkout = await retryBachsNetworkRequest(() => getBachsCheckoutSession(providerCheckoutId));
     if (checkout.checkout_id !== providerCheckoutId || checkout.reference !== txRef || checkout.status !== "open" ||
-        !matchesEmployerCheckout(checkout, terms)) return { state: "unconfirmed", providerCheckoutId };
-    const { data } = await axios.post(new URL(`/api/checkouts/${token}/quote`, hosted.origin).href, {
-      currency: terms.currency, payment_method: "USD_CARD", product_id: employerFeeProductId,
-    }, { timeout: 12_000, maxRedirects: 0 });
+        !matchesPaidCheckout(checkout, terms)) return { state: "unconfirmed", providerCheckoutId };
+    const { data } = await retryBachsNetworkRequest(() => axios.post(new URL(`/api/checkouts/${token}/quote`, hosted.origin).href, {
+      currency: terms.currency, payment_method: "USD_CARD", product_id: feeProductId,
+    }, { timeout: 12_000, maxRedirects: 0 }));
     const baseMinor = usdMinorUnits(data.amount_local_base);
     const processingFee = usdMinorUnits(data.processing_fee);
     const feeMinor = data.customer_bears_fee === false ? 0 : processingFee;
     const totalMinor = usdMinorUnits(data.total_amount);
     if (data.currency !== terms.currency || data.payment_method !== "USD_CARD" ||
-        baseMinor !== terms.initialMinor || usdMinorUnits(data.base_amount_usd) !== baseMinor ||
+        (terms.role === "talent" && feeMinor !== 0) || baseMinor !== terms.initialMinor || usdMinorUnits(data.base_amount_usd) !== baseMinor ||
         processingFee === null || feeMinor === null || totalMinor !== baseMinor + feeMinor) return { state: "unconfirmed", providerCheckoutId };
     return { state: "ready", checkoutUrl: hosted.href, providerCheckoutId,
       checkoutQuote: { currency: terms.currency, baseMinor, feeMinor, totalMinor } };
-  } catch {
+  } catch (error) {
+    console.warn("Bachs Intro quote unavailable", { providerCheckoutId, code: error.code, status: error.response?.status });
     // Keep the provider ID and original reference if the hosted link may be collectible.
     return { state: "unconfirmed", providerCheckoutId };
   }
 }
 
-async function verifyBachsEmployerIntro({ checkout, attempt, verifyAgreement, savedEvidence, bindCustomer }) {
+async function verifyPaidIntro({ checkout, attempt, verifyAgreement, savedEvidence, bindCustomer }) {
   const blocked = field => ({ status: "awaiting_evidence", field });
   const terms = attempt.consent;
   const quote = attempt.checkoutQuote;
@@ -289,7 +299,7 @@ async function verifyBachsEmployerIntro({ checkout, attempt, verifyAgreement, sa
   const email = attempt.bachsCheckoutEmail?.toLowerCase();
   if (!customerId || !email || checkout.customer?.email?.toLowerCase() !== email ||
       (attempt.providerCustomerId && attempt.providerCustomerId !== customerId)) return blocked("checkout.customer");
-  if (!attempt.bachsIntroFeeProductId || !matchesEmployerCheckout(checkout, terms) ||
+  if (!attempt.bachsIntroFeeProductId || !matchesPaidCheckout(checkout, terms) ||
       checkout.payment_status !== "succeeded") return blocked("checkout.amount or recurring terms");
   const paymentId = checkout.charge?.payment_id ?? checkout.charge?.charge_id ?? checkout.charge?.id;
   if (!paymentId) return blocked("checkout.charge.payment_id");

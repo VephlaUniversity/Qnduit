@@ -1,3 +1,4 @@
+import { startDuplicateBillingRecovery } from "./services/duplicateBilling.js";
 import { startAttachmentRecovery } from "./utils/messageAttachments/recovery.js";
 import { introMerchantFor } from "./services/introProviders.js";
 import { introMerchantReady } from "./services/introOffer.js";
@@ -22,6 +23,7 @@ const stopIntroRenewals = process.env.INTRO_RENEWAL_WORKER_DISABLED === "true" ?
 const server = app.listen(PORT, () => {
   console.log(`🚀 Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
 });
+server.on("close", startDuplicateBillingRecovery());
 server.on("close", stopIntroRenewals);
 server.on("close", stopNotifications);
 server.on("close", stopAttachmentRecovery);
