@@ -1,7 +1,14 @@
+import { Buffer } from "node:buffer";
 
 import axios from "axios";
 import process from "node:process";
 import { webhooks } from "@bachs/sdk";
+
+export function bachsCheckoutReturnUrls(success, cancel) {
+  const sandbox = process.env.BACHS_API_KEY?.trim().startsWith("sk_sandbox_");
+  if (sandbox && ["localhost", "127.0.0.1", "[::1]"].includes(new URL(success).hostname)) return {};
+  return { success_url: success, cancel_url: cancel };
+}
 
 let client;
 let configuredApiKey;

@@ -34,13 +34,16 @@ export async function employerUpgradeOptions(accountId, context) {
   const history = await History.findOne({ role: "employer", account: accountId, executionPolicy: UPGRADE_POLICY,
     activationFingerprint: context.activationFingerprint, fromPlan: context.currentPlan, status: { $in: ["awaiting_payment", "failed"] } }).sort({ requestedAt: -1, _id: -1 }).lean();
   let checkoutUrl = null;
+  let canRecoverCheckout = false;
   if (history?.status === "awaiting_payment") {
-    const payment = await EmployerPayment.findOne({ _id: history.payment, employer: accountId, "metadata.upgradeRequest": history._id }).select("metadata").lean();
+    const payment = await EmployerPayment.findOne({ _id: history.payment, employer: accountId, "metadata.upgradeRequest": history._id }).select("metadata provider providerCheckoutId").lean();
+    canRecoverCheckout = payment?.provider === "bachs" && !payment.providerCheckoutId &&
+      ["initializing", "unconfirmed"].includes(payment.metadata?.checkoutState);
     if (payment?.metadata?.checkoutState === "ready") checkoutUrl = payment.metadata.checkoutUrl;
   }
   return { upgradePlans: eligible({ status: context.currentStatus, reason: context.currentReason })
     ? EMPLOYER_PLAN_ORDER.filter(plan => employerPlanAction(context.currentPlan, plan) === "upgrade") : [],
-  upgradeRequest: employerPlanRequestDto(history), upgradeCheckoutUrl: checkoutUrl };
+  upgradeRequest: employerPlanRequestDto(history), upgradeCheckoutUrl: checkoutUrl, canRecoverCheckout };
 }
 
 // Authenticated Employer principal and server pricing only. Never called by Admin routes.
@@ -236,7 +239,7 @@ export async function initiateEmployerUpgrade({
 
       const sourceSubscription = evidence.subscription;
 
-      const existingBachsUpgrade =
+      const activeStandardBachs =
         sourceSubscription?.provider === "bachs" && !sourceSubscription.introOfferRef &&
         sourceSubscription.status === "active" &&
         status.status === "active";
@@ -256,7 +259,7 @@ export async function initiateEmployerUpgrade({
       }
 
       if (
-        existingBachsUpgrade &&
+        activeStandardBachs &&
         (
           typeof sourceSubscription.providerSubscriptionId !== "string" ||
           !sourceSubscription.providerSubscriptionId.trim() ||
@@ -273,7 +276,7 @@ export async function initiateEmployerUpgrade({
         );
       }
 
-      const provider = existingBachsUpgrade
+      const provider = activeStandardBachs
         ? "bachs"
         : sourceSubscription?.provider === "flutterwave" &&
             status.status === "active"
@@ -309,54 +312,44 @@ export async function initiateEmployerUpgrade({
         );
       }
 
-      const now = new Date();
-
-      let payment = null;
-      let paymentId = null;
-      let txRef = null;
-
-      if (!existingBachsUpgrade) {
-        paymentId = new Payment()._id;
-        txRef = `QND-EMP-UP-${accountId}-${crypto.randomUUID()}`;
-
-        const providerMetadata = provider === "bachs"
-          ? { providerProductId: price.bachsProductId }
-          : { paymentPlanId: price.paymentPlanId };
-
-        [payment] = await Payment.create(
-          [{
-            _id: paymentId,
-            employer: accountId,
-            plan,
-            provider,
-            txRef,
-            amount: price.amount,
-            currency: price.currency,
-            type: "subscription",
-            status: "pending",
-            activationGeneration: state.generation || 0,
-            metadata: {
-              employerId: accountId,
-              plan,
-              ...providerMetadata,
-              upgradeRequest: id,
-              checkoutState: "initializing",
-            },
-          }],
-          { session }
-        );
+      if (activeStandardBachs && !await Payment.exists({
+        _id: evidence.payment?._id, employer: accountId, provider: "bachs", type: "subscription",
+        status: "successful", activationOutcome: "activated", providerCheckoutId: { $type: "string", $ne: "" },
+        "metadata.bachsSubscriptionId": sourceSubscription.providerSubscriptionId,
+        "metadata.bachsCustomerId": sourceSubscription.providerCustomerId,
+        "metadata.providerProductId": sourceSubscription.providerProductId,
+      }).session(session)) {
+        throw fail(409, "SUBSCRIPTION_EVIDENCE_UNAVAILABLE", "Refresh your plan to confirm the existing Bachs payment before upgrading.");
+      }
+      if (await Payment.exists({ employer: accountId, "metadata.previousBachsAgreement.status": "pending" }).session(session)) {
+        throw fail(409, "SUBSCRIPTION_UPGRADE_BILLING_UNRESOLVED", "The previous subscription is still being reconciled. Try again after its billing is confirmed.");
       }
 
-      const providerUpgrade = existingBachsUpgrade
-        ? {
-            subscriptionId: sourceSubscription.providerSubscriptionId,
-            customerId: sourceSubscription.providerCustomerId,
-            fromProductId: sourceSubscription.providerProductId,
-            toProductId: price.bachsProductId,
-            idempotencyKey: `qnduit-emp-upgrade-${id}`,
-            requestStatus: "prepared",
-          }
-        : undefined;
+      const now = new Date();
+      const paymentId = new Payment()._id;
+      const txRef = `QND-EMP-UP-${accountId}-${crypto.randomUUID()}`;
+      const providerMetadata = provider === "bachs"
+        ? { providerProductId: price.bachsProductId }
+        : { paymentPlanId: price.paymentPlanId };
+      const [payment] = await Payment.create([{
+        _id: paymentId,
+        employer: accountId,
+        plan,
+        provider,
+        txRef,
+        amount: price.amount,
+        currency: price.currency,
+        type: "subscription",
+        status: "pending",
+        activationGeneration: state.generation || 0,
+        metadata: {
+          employerId: accountId,
+          plan,
+          ...providerMetadata,
+          upgradeRequest: id,
+          checkoutState: "initializing",
+        },
+      }], { session });
 
       const [request] = await History.create(
         [{
@@ -379,8 +372,7 @@ export async function initiateEmployerUpgrade({
           scheduledEffectiveAt: null,
           generation: state.generation || 0,
           activationFingerprint,
-          ...(paymentId ? { payment: paymentId } : {}),
-          ...(providerUpgrade ? { providerUpgrade } : {}),
+          payment: paymentId,
           ...(evidence.subscription
             ? {
                 subscription: evidence.subscription._id,
@@ -397,20 +389,17 @@ export async function initiateEmployerUpgrade({
         { session }
       );
 
-      if (paymentId) {
-        await Lifecycle.updateOne(
-          { _id: state._id },
-          { $set: { pendingPayment: paymentId } },
-          { session }
-        );
-      }
+      await Lifecycle.updateOne(
+        { _id: state._id },
+        { $set: { pendingPayment: paymentId } },
+        { session }
+      );
 
       return {
         created: true,
         request: request.toObject(),
-        payment: payment?.toObject() || null,
+        payment: payment.toObject(),
         provider,
-        existingBachsUpgrade,
       };
     }
   );

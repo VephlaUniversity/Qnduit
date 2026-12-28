@@ -64,7 +64,13 @@ export function validateEmployerPlanHistory(record) {
   }
   if (record.executionPolicy === "payment-upgrade-v1") {
     if (record.actionType !== "upgrade" || record.actorRole !== "employer") reject("actorRole", "Only Employers can purchase upgrades.");
-    if (!record.payment) reject("payment", "Upgrade history requires a checkout payment.");
+    if (record.providerUpgrade) {
+      const operation = record.providerUpgrade;
+      if (record.payment || !record.subscription || !record.sourcePayment ||
+          ![operation.subscriptionId, operation.customerId, operation.fromProductId, operation.toProductId].every(
+            value => typeof value === "string" && value.trim()
+          )) reject("providerUpgrade", "A native upgrade requires the existing subscription, source payment and provider identifiers.");
+    } else if (!record.payment) reject("payment", "Upgrade history requires a checkout payment.");
     if (!["awaiting_payment", "applied", "failed", "superseded"].includes(record.status)) reject("status", "Invalid upgrade outcome.");
     if (record.scheduledEffectiveAt != null) reject("scheduledEffectiveAt", "Upgrades apply only on verified payment, never on a schedule.");
     if (record.status === "applied" && record.appliedGeneration !== record.generation + 1) reject("appliedGeneration", "Verified upgrades must advance the generation once.");

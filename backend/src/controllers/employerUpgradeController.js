@@ -10,11 +10,10 @@ import {
   UPGRADE_AUDIENCE,
   UPGRADE_POLICY,
   initiateEmployerUpgrade,
-  executeBachsEmployerUpgrade,
   completeEmployerUpgradeCheckout,
 } from "../services/employerUpgrade.js";
 
-import { createBachsCheckoutSession } from "../utils/bachs.js";
+import { bachsCheckoutReturnUrls, createBachsCheckoutSession } from "../utils/bachs.js";
 
 export { UPGRADE_AUDIENCE };
 
@@ -149,17 +148,10 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
         });
       }
 
-      await executeBachsEmployerUpgrade({
-        accountId,
-        requestId,
-      });
-
-      return res.status(202).json({
-        success: true,
-        replayed: !result.created,
-        status: "awaiting_payment",
-        requestId,
-        message: "Your Bachs subscription update has been submitted. Your new plan will activate after the prorated invoice is verified as paid.",
+      return res.status(409).json({
+        success: false,
+        code: "SUBSCRIPTION_HOSTED_UPGRADE_UNAVAILABLE",
+        message: "Hosted checkout for this upgrade is not available yet. Your current plan remains active.",
       });
     }
 
@@ -181,11 +173,16 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
         });
       }
 
-      return res.status(409).json({
-        success: false,
-        code: "SUBSCRIPTION_CHECKOUT_UNCONFIRMED",
-        message: "This checkout already exists. Refresh status to resume a saved checkout. If no link appears, contact Support with your request reference; do not start another payment.",
-      });
+      if (request.status !== "awaiting_payment" ||
+          result.payment?.provider !== "bachs" ||
+          result.payment.providerCheckoutId ||
+          !["initializing", "unconfirmed"].includes(result.payment.metadata?.checkoutState)) {
+        return res.status(409).json({
+          success: false,
+          code: "SUBSCRIPTION_CHECKOUT_UNCONFIRMED",
+          message: "Refresh your plan and check the existing payment status.",
+        });
+      }
     }
 
     if (!result.payment) {
@@ -268,11 +265,10 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
 
             reference: result.payment.txRef,
 
-            success_url:
+            ...bachsCheckoutReturnUrls(
               `${process.env.FRONTEND_URL}/employer/payment/success`,
-
-            cancel_url:
-              `${process.env.FRONTEND_URL}/employer/payment/cancelled`,
+              `${process.env.FRONTEND_URL}/employer/payment/cancelled`
+            ),
 
             metadata: {
               role: "employer",
@@ -322,6 +318,7 @@ export async function createEmployerUpgradeCheckout(req, res, next) {
           provider: "bachs",
         });
       } catch (error) {
+        logProviderCheckoutFailure(requestId, error.response);
         await completeEmployerUpgradeCheckout({
           accountId,
           paymentId: result.payment._id,

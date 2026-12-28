@@ -6,6 +6,7 @@ const lifecycle = new mongoose.Schema({
   generation: { type: Number, default: 0 },
   version: { type: Number, default: 0 },
   pendingPayment: mongoose.Schema.Types.ObjectId,
+  checkoutSwitch: mongoose.Schema.Types.Mixed,
   activePayment: mongoose.Schema.Types.ObjectId,
   adminCanceledAt: Date,
 }, { timestamps: true });
@@ -45,7 +46,18 @@ const cancellation = new mongoose.Schema({
   lastTxRef: String,
   lastTransactionId: String,
   canceledAt: Date,
+  bachsBilling: {
+    status: { type: String, enum: ["pending", "canceled", "cancel_at_period_end"] },
+    subscriptionId: String,
+    customerId: String,
+    productId: String,
+    checkoutId: String,
+    payment: mongoose.Schema.Types.ObjectId,
+    retryAt: Date,
+    verifiedAt: Date,
+  },
 }, { timestamps: true });
+cancellation.index({ "bachsBilling.status": 1, "bachsBilling.retryAt": 1 });
 
 export const SubscriptionLifecycle = mongoose.model("SubscriptionLifecycle", lifecycle);
 export const SubscriptionCancellation = mongoose.model("SubscriptionCancellation", cancellation);

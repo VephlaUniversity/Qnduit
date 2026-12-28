@@ -6,7 +6,7 @@ import {
   talentFlutterwaveCallback,
 
   createEmployerCheckoutSession,
-  // employerFlutterwaveCallback,
+  employerIntroCallback,
   getEmployerSubscription,
   employerPayLater
 } from "../controllers/paymentController.js";
@@ -26,6 +26,7 @@ import { releaseDiscount } from "../controllers/discountReleaseController.js";
 import { stopIntroRenewal } from "../services/introRenewal.js";
 import { getIntroOffer, getSignupIntroStatus, startIntroCheckout } from "../services/introOffer.js";
 
+import { continueCheckoutSelection } from "../services/checkoutSwitch.js";
 import { checkExisting, pendingPaymentStatus, refreshPendingPayment } from "../services/pendingPayment.js";
 
 const router = express.Router();
@@ -65,9 +66,14 @@ router.post("/intro-checkout", ...introAccess, async (req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   try {
     const { accepted, termsVersion, renewalPlan, signup } = req.body ?? {};
-    return res.json(await startIntroCheckout({ checkExisting, ...introTarget(req), retryRef: req.body?.retryRef, accepted, termsVersion, renewalPlan, signup: signup === true }));
+    const target = introTarget(req);
+    const retryRef = req.body?.retryRef;
+    return res.json(await continueCheckoutSelection({
+      user: { role: target.role, _id: target.accountId }, merchant: target.merchant,
+      type: "subscription_intro", plan: renewalPlan ?? "public", retryRef, accepted, termsVersion,
+    }, switchRef => startIntroCheckout({ checkExisting, ...target, retryRef, switchRef, accepted, termsVersion, renewalPlan, signup: signup === true })));
   } catch (error) {
-    if (typeof error.code === "string" && (error.code.startsWith("INTRO_") || error.code === "SUBSCRIPTION_PAYMENT_UNRESOLVED")) {
+    if (typeof error.code === "string" && (error.code.startsWith("INTRO_") || ["SUBSCRIPTION_PAYMENT_UNRESOLVED", "SUBSCRIPTION_CHECKOUT_STALE"].includes(error.code))) {
       return res.status(error.status).json({ code: error.code, message: error.message });
     }
     return next(error);
@@ -82,7 +88,7 @@ router.get("/pending-payment", ...discountAccess, async (req, res, next) => {
   catch (error) { return next(error); }
 });
 router.post("/pending-payment/refresh", ...discountAccess, async (req, res, next) => {
-  try { return res.json(await refreshPendingPayment(req.user, req.app.locals.introOfferMerchant)); }
+  try { return res.json(await refreshPendingPayment(req.user, req.app.locals.introOfferMerchant, { identityOnly: req.body?.identityOnly === true })); }
   catch (error) { return next(error); }
 });
 router.get("/checkout-price", ...discountAccess, getCheckoutPrice);
@@ -118,10 +124,7 @@ router.post(
   createEmployerCheckoutSession
 );
 
-/* router.get(
-  "/employer/payment/callback",
-  employerFlutterwaveCallback
-); */
+router.get("/employer/payment/callback", employerIntroCallback);
 
 router.get(
   "/employer/subscription",
