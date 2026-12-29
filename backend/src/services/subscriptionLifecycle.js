@@ -1,4 +1,6 @@
-import { reconcileDuplicateBilling } from "./duplicateBilling.js";
+import { readBachsPendingPayment } from "./pendingPaymentGateway.js";
+import { consumeCheckoutSwitch } from "./checkoutSwitch.js";
+import { reconcileDuplicateBilling, reconcileHostedUpgradeBilling, reconcileStandardBachsCancellation } from "./duplicateBilling.js";
 import { requireNewSubscriptionWithoutBilling } from "./noChargeEligibility.js";
 import mongoose from "mongoose";
 import process from "node:process";
@@ -106,8 +108,9 @@ async function restoreRetryChain({ role, accountId, Payment, state, session }) {
 export async function releaseClosedCheckout(context, paymentId) {
   const { state, session } = context;
   if (String(state.pendingPayment) !== String(paymentId)) return;
-  await Lifecycle.updateOne({ _id: state._id }, { $unset: { pendingPayment: 1 } }, { session });
+  await Lifecycle.updateOne({ _id: state._id }, { $unset: { pendingPayment: 1, checkoutSwitch: 1 } }, { session });
   state.pendingPayment = null;
+  state.checkoutSwitch = undefined;
   await restoreRetryChain(context);
 }
 
@@ -151,6 +154,7 @@ export async function findUnresolvedSubscriptionPayment({ role, accountId, Payme
 export async function hasUnresolvedSubscriptionPayment(context) {
   const { role, accountId, session, exceptPaymentId } = context;
   if (await findUnresolvedSubscriptionPayment(context)) return true;
+  if (await Cancellation.exists({ role, account: accountId, "bachsBilling.status": "pending" }).session(session)) return true;
   if (role === "employer" && await Downgrade.exists({
     role, account: accountId, status: "awaiting_payment", "providerUpgrade.subscriptionId": { $exists: true },
   }).session(session)) return true;
@@ -174,7 +178,10 @@ export async function requireNoUnresolvedSubscriptionPayment(context) {
 
 // Consume the refresh permission under the account lock. A replacement changes
 // checkout selection only. Every provider reference remains independently payable.
-export async function replaceCheckout({ role, accountId, Payment, state, session }, { retryRef, provider, type, plan, txRef, renewalPlan, amount, currency }) {
+export async function replaceCheckout(context, selection) {
+  const { role, accountId, Payment, state, session } = context;
+  const { retryRef, provider, type, plan, txRef, renewalPlan, amount, currency } = selection;
+  if (selection.switchRef !== undefined) return consumeCheckoutSwitch(context, selection);
   if (retryRef === undefined) return {};
   const stale = () => failure(409, "SUBSCRIPTION_PAYMENT_UNRESOLVED", "Refresh payment status again before retrying.");
   if (typeof retryRef !== "string" || !retryRef || provider !== "bachs" || !state.pendingPayment) throw stale();
@@ -207,7 +214,7 @@ export async function canActivateCheckout(payment, { Payment, state, session }) 
 }
 
 export async function initiateSubscriptionCheckout({
-  retryRef,
+  retryRef, switchRef,
   checkExisting,
   role,
   accountId,
@@ -256,7 +263,7 @@ export async function initiateSubscriptionCheckout({
       .lean()
   );
 
-  const existing = provider === "bachs" && retryRef === undefined
+  const existing = provider === "bachs" && retryRef === undefined && switchRef === undefined
     ? await checkExisting?.({ role, accountId, type: "subscription", plan }) : null;
 
   return serialized(
@@ -340,8 +347,8 @@ export async function initiateSubscriptionCheckout({
         await requireNoUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session, exceptPaymentId: state.pendingPayment });
         return { success: true, reused: true, provider, checkoutUrl: existing.checkoutUrl, txRef: existing.payment.txRef };
       }
-      const retry = await replaceCheckout({ role, accountId, Payment, state, session },
-        { retryRef, provider, type: "subscription", plan, txRef, amount, currency });
+      const retry = await replaceCheckout({ role, accountId, account, Subscription, Payment, state, session },
+        { retryRef, switchRef, provider, type: "subscription", plan, txRef, amount, currency });
       await requireNoUnresolvedSubscriptionPayment({ role, accountId, Payment, state, session });
 
       const nextGeneration = generation(state) + 1;
@@ -615,6 +622,60 @@ async function retainCharge(
 export const retainVerifiedSubscriptionCharge = retainCharge;
 export const recordUnlinkedSubscriptionCharge = transaction => retainCharge(transaction, { outcome: "unlinked_requires_reconciliation" });
 
+export async function reconcileEmployerBachsIdentity(accountId) {
+  const observed = await Lifecycle.findById(key("employer", accountId)).lean();
+  const current = await EmployerSubscription.findOne({ employer: accountId, provider: "bachs", status: "active" }).lean();
+  if (!current?.lastTxRef || !current.lastTransactionId || !observed?.activePayment ||
+      (current.providerSubscriptionId && current.providerCustomerId && current.providerProductId)) return false;
+  const payment = await EmployerPayment.findOne({
+    _id: observed.activePayment, employer: accountId, provider: "bachs", type: "subscription",
+    status: "successful", txRef: current.lastTxRef, transactionId: current.lastTransactionId,
+  }).lean();
+  if (!payment || !linked(current, payment)) return false;
+  const verified = await readBachsPendingPayment(payment).catch(() => null);
+  const identity = verified?.transaction;
+  if (verified?.status !== "successful" || identity.id !== payment.transactionId || !identity.providerSubscriptionId) return false;
+
+  return serialized("employer", accountId, async ({ account, Subscription, Payment, state, session }) => {
+    if (!account?.isVerified || generation(state) !== generation(observed) ||
+        String(state.activePayment) !== String(payment._id)) return false;
+    const fresh = await Subscription.findOne({ _id: current._id, employer: accountId, status: "active" }).session(session);
+    const original = await Payment.findOne({
+      _id: payment._id, employer: accountId, status: "successful", type: "subscription",
+      txRef: payment.txRef, transactionId: payment.transactionId, providerCheckoutId: payment.providerCheckoutId,
+      amount: payment.amount, currency: payment.currency, "metadata.providerProductId": payment.metadata.providerProductId,
+    }).session(session);
+    if (!original || !linked(fresh, original) || !await matchesBachsIdentityGeneration(original, state, session)) return false;
+    return persistEmployerBachsIdentity(fresh, original, identity, session);
+  });
+}
+
+async function matchesBachsIdentityGeneration(payment, state, session) {
+  if (!payment.metadata?.upgradeRequest) return payment.activationGeneration === generation(state);
+  return Boolean(await Downgrade.exists({
+    _id: payment.metadata.upgradeRequest, account: payment.employer, role: "employer",
+    payment: payment._id, status: "applied", providerUpgrade: null, appliedPlan: payment.plan,
+    generation: payment.activationGeneration, appliedGeneration: generation(state),
+  }).session(session));
+}
+
+async function persistEmployerBachsIdentity(subscription, payment, identity, session) {
+  const { providerSubscriptionId, providerCustomerId } = identity;
+  const providerProductId = payment.metadata?.providerProductId;
+  if (!providerSubscriptionId || !providerCustomerId || !providerProductId ||
+      (subscription.providerSubscriptionId && subscription.providerSubscriptionId !== providerSubscriptionId) ||
+      (subscription.providerCustomerId && subscription.providerCustomerId !== providerCustomerId) ||
+      (subscription.providerProductId && subscription.providerProductId !== providerProductId) ||
+      (payment.metadata.bachsSubscriptionId && payment.metadata.bachsSubscriptionId !== providerSubscriptionId) ||
+      (payment.metadata.bachsCustomerId && payment.metadata.bachsCustomerId !== providerCustomerId)) return false;
+  subscription.set({ providerSubscriptionId, providerCustomerId, providerProductId });
+  payment.set("metadata.bachsSubscriptionId", providerSubscriptionId);
+  payment.set("metadata.bachsCustomerId", providerCustomerId);
+  await subscription.save({ session });
+  await payment.save({ session });
+  return true;
+}
+
 export async function activateVerifiedSubscription({ role, paymentId, transaction }) {
   const { Payment } = adapterForRole(role);
   const owner = await Payment.findById(paymentId).select(`${role} metadata.discountCheckoutAttemptId`).lean();
@@ -680,6 +741,13 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
     }
     const current = await Subscription.findOne({ [role]: accountId }).session(session);
     if (["successful", "refunded"].includes(payment.status)) {
+      if (role === "employer" && provider === "bachs" && payment.status === "successful" &&
+          current?.status === "active" && linked(current, payment) &&
+          String(state.activePayment) === String(payment._id) &&
+          await matchesBachsIdentityGeneration(payment, state, session) &&
+          (!current.providerSubscriptionId || !current.providerCustomerId || !current.providerProductId)) {
+        await persistEmployerBachsIdentity(current, payment, transaction, session);
+      }
       // Legacy successful records can be read/replayed but never grant access
       // afresh. No paidAt, period, references or account flags are rewritten.
       return { recorded: true, activated: payment.status === "successful" && Boolean(account?.isVerified) && linked(current, payment) &&
@@ -732,7 +800,8 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       employerPlanAction(upgrade.fromPlan, upgrade.toPlan) === "upgrade" &&
       ["active", "unpaid", "expired", "cancelled"].includes(upgradeStatus.status) && !["successful_payment_not_linked", "subscription_pending"].includes(upgradeStatus.reason));
     let reason;
-    if (upgradeId && !validUpgrade) reason = "upgrade_source_changed";
+    if (payment.metadata?.switchedTo) reason = "duplicate_checkout";
+    else if (upgradeId && !validUpgrade) reason = "upgrade_source_changed";
     else if (
       payment.provider === "flutterwave"
         ? (!Number.isSafeInteger(payment.metadata?.paymentPlanId) ||
@@ -756,11 +825,12 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       const evidence = await loadSubscriptionEvidence({ role, accountId, session });
       if (subscriptionStatusFromEvidence(evidence, { role, now }).paidEligible) reason = "newer_or_existing_activation";
     }
+    if (payment.metadata?.switchedTo) payment.set("metadata.refundReview", "pending");
     if (reason === "duplicate_checkout") payment.set("metadata.duplicateBilling", "pending");
     payment.activationOutcome = reason || "activated";
     await payment.save({ session });
     if (reason) {
-      if (discounted || payment.metadata?.retryRoot) {
+      if (discounted || payment.metadata?.retryRoot || payment.metadata?.switchedTo) {
         await Charge.updateOne(
           { _id: `${provider}:${transaction.id}` },
           { $set: { outcome: reason } },
@@ -771,6 +841,26 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
         upgrade.status = "superseded"; upgrade.outcome = "superseded"; upgrade.outcomeReason = reason; await upgrade.save({ session });
       }
       return { recorded: true, activated: false, reason };
+    }
+    const source = validUpgrade && provider === "bachs" && upgradeEvidence.subscription?.provider === "bachs"
+      ? upgradeEvidence.subscription : null;
+    const previousAgreement = source && upgradeEvidence.payment &&
+      (source.introOfferRef || source.providerSubscriptionId);
+    if (previousAgreement) {
+      const original = await Payment.findOne({
+        employer: accountId, provider: "bachs", status: "successful",
+        ...(source.introOfferRef
+          ? { txRef: source.introOfferRef, type: "subscription_intro" }
+          : { _id: upgradeEvidence.payment._id, type: "subscription" }),
+      }).session(session).lean();
+      payment.set("metadata.previousBachsAgreement", {
+        status: "pending", introRef: source.introOfferRef, sourcePayment: upgradeEvidence.payment._id,
+        ...(source.introOfferRef && { introPayment: original?._id }),
+        transactionId: original?.transactionId, checkoutId: original?.providerCheckoutId,
+        subscriptionId: source.providerSubscriptionId ?? original?.metadata?.bachsSubscriptionId,
+        customerId: source.providerCustomerId, productId: source.providerProductId,
+      });
+      await payment.save({ session });
     }
     const subscription = await writeSubscriptionPeriod({
       role, account, Account, Subscription, session, now, plan: payment.plan, provider: payment.provider,
@@ -833,7 +923,7 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       : {}),
     },
     });
-    await Lifecycle.updateOne({ _id: state._id }, { $set: { activePayment: payment._id, pendingPayment: null,
+    await Lifecycle.updateOne({ _id: state._id }, { $unset: { checkoutSwitch: 1 }, $set: { activePayment: payment._id, pendingPayment: null,
       ...(validUpgrade ? { generation: generation(state) + 1 } : {}) } }, { session });
     if (validUpgrade) {
       upgrade.status = "applied"; upgrade.outcome = "applied"; upgrade.appliedPlan = payment.plan;
@@ -841,9 +931,13 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       await upgrade.save({ session });
     }
     await recordSubscriptionConfirmation({ role, account, payment, subscription, session });
-    return { recorded: true, activated: true, reason: "activated" };
+    return { recorded: true, activated: true, reason: "activated", previousAgreementPending: Boolean(previousAgreement) };
   }, { allowMissingAccount: Boolean(owner.metadata?.discountCheckoutAttemptId) });
   if (result.reason === "duplicate_checkout") await reconcileDuplicateBilling(role, paymentId);
+  if (result.previousAgreementPending) {
+    try { await reconcileHostedUpgradeBilling(paymentId); }
+    catch { /* Billing reconciliation retries independently of entitlement activation. */ }
+  }
   // withTransaction has committed before any provider call. Replays can recover
   // an existing pending event but never create emails for legacy activations.
   if (result.activated) {
@@ -1866,6 +1960,13 @@ export async function syncBachsSubscription({
         };
       }
 
+      if (current.status === "canceled" && await Cancellation.exists({
+        role, account: accountId, subscription: current._id, lastTxRef: current.lastTxRef,
+        lastTransactionId: current.lastTransactionId, "bachsBilling.status": { $exists: true },
+      }).session(session)) {
+        return { synced: true, activated: false, reason: "subscription_canceled_by_customer" };
+      }
+
       current.providerSubscriptionId = data.subscription_id;
       current.providerCustomerId = data.customer.customer_id;
       current.providerProductId = data.product_id;
@@ -2499,9 +2600,10 @@ export async function cancelOwnSubscription({
     );
   }
 
-  return serialized(role, accountId, async (context) => {
+  const result = await serialized(role, accountId, async (context) => {
     const {
       Account,
+      Payment,
       Subscription,
       account,
       state,
@@ -2535,6 +2637,7 @@ export async function cancelOwnSubscription({
         success: true,
         status: "canceled",
         replayed: true,
+        billingStatus: previous.bachsBilling?.status,
         superseded,
         message: "Subscription cancelled immediately.",
         ...(superseded
@@ -2573,6 +2676,16 @@ export async function cancelOwnSubscription({
       throw failure(409, "SUBSCRIPTION_INTRO_CANCELLATION_REQUIRED", "Use the stop-renewal action on your plan.");
     }
     const now = new Date();
+    let bachsBilling;
+    if (subscription.provider === "bachs") {
+      const payment = subscription.lastTxRef && subscription.lastTransactionId && await Payment.findOne({
+        [role]: accountId, provider: "bachs", type: "subscription", status: "successful",
+        txRef: subscription.lastTxRef, transactionId: subscription.lastTransactionId,
+      }).session(session).lean();
+      bachsBilling = { status: "pending", subscriptionId: subscription.providerSubscriptionId,
+        customerId: subscription.providerCustomerId, productId: subscription.providerProductId,
+        checkoutId: payment?.providerCheckoutId, payment: payment?._id };
+    }
 
     await deactivate({
       ...context,
@@ -2595,6 +2708,7 @@ export async function cancelOwnSubscription({
           lastTxRef: subscription.lastTxRef,
           lastTransactionId: subscription.lastTransactionId,
           canceledAt: now,
+          ...(bachsBilling && { bachsBilling }),
         },
       ],
       { session },
@@ -2604,10 +2718,21 @@ export async function cancelOwnSubscription({
       success: true,
       status: "canceled",
       replayed: false,
+      billingStatus: bachsBilling?.status,
       canceledAt: now.toISOString(),
       message: "Subscription cancelled immediately.",
     };
   });
+  if (result.billingStatus === "pending") {
+    try { result.billingStatus = await reconcileStandardBachsCancellation(requestId) ?? "pending"; }
+    catch { /* The committed cancellation remains pending for the worker. */ }
+  }
+  if (result.billingStatus && !result.superseded) result.message = result.billingStatus === "pending"
+    ? "Your plan is Free. Bachs has not confirmed that recurring billing stopped yet."
+    : result.billingStatus === "cancel_at_period_end"
+      ? "Your plan is Free. Bachs confirmed your subscription will not renew."
+      : "Your plan is Free. Bachs confirmed cancellation.";
+  return result;
 }
 
 async function deactivate({

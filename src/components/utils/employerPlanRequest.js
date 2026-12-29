@@ -32,21 +32,33 @@ export function createEmployerPlanRequestSession({ client, baseUrl, readOwner, m
         if (attempt && (data.latestAction?.requestId === attempt.requestId || data.upgradeRequest?.requestId === attempt.requestId)) { attempt = null; uncertain = false; }
         update({ status: uncertain ? "unconfirmed" : "ready", data, toPlan: attempt?.toPlan,
           operation: attempt?.mode, message: uncertain ? "The earlier submission is unconfirmed. Retry the same request to confirm its outcome." : "" });
+        return data;
       } catch (error) {
         if (current()) update({ status: "error", message: error.response?.data?.message || "Unable to load plan requests. Try again." });
       }
     },
-    async upgrade(toPlan, update, navigate) {
-      if (sending || !context?.upgradePlans?.includes(toPlan) || context.upgradeRequest?.status === "awaiting_payment") return;
+    async upgrade(toPlan, update, navigate, recover = false) {
+      const pendingRequest = context?.upgradeRequest;
+      if (sending || !context?.upgradePlans?.includes(toPlan)) return;
+      if (recover ? !context.canRecoverCheckout || pendingRequest?.status !== "awaiting_payment" ||
+          pendingRequest.toPlan !== toPlan : pendingRequest?.status === "awaiting_payment") return;
       if (uncertain && (attempt?.toPlan !== toPlan || attempt?.mode !== "upgrade")) return;
       const { owner, signal, current } = begin();
-      attempt = attempt?.mode === "upgrade" && attempt.toPlan === toPlan ? attempt : { mode: "upgrade", toPlan, requestId: makeId() };
+      attempt = recover ? { mode: "upgrade", toPlan, requestId: pendingRequest.requestId } : attempt?.mode === "upgrade" && attempt.toPlan === toPlan ? attempt : { mode: "upgrade", toPlan, requestId: makeId() };
       sending = true; update({ status: "sending", operation: "upgrade", data: context, toPlan });
       try {
-        const { data } = await client.post(`${baseUrl}/api/payments/employer/create-checkout`, { plan: toPlan, requestId: attempt.requestId, previewToken: context.upgradePreviewToken },
+        const { data, status } = await client.post(`${baseUrl}/api/payments/employer/create-checkout`, { plan: toPlan, requestId: attempt.requestId, previewToken: context.upgradePreviewToken },
           { signal, headers: { Authorization: `Bearer ${owner.token}` } });
         if (!current()) return;
-        if (data?.success !== true || data.requestId !== attempt.requestId || !validCheckoutUrl(data.checkoutUrl)) throw Error("Checkout outcome could not be confirmed.");
+        if (data?.success !== true || data.requestId !== attempt.requestId) throw Error("Checkout outcome could not be confirmed.");
+        const pending = status === 202 && data.status === "awaiting_payment";
+        const applied = status === 200 && data.status === "applied" && data.replayed === true && data.plan === toPlan;
+        if (pending || applied) {
+          uncertain = false;
+          update({ status: data.status, operation: "upgrade", data: context, toPlan });
+          return data.status;
+        }
+        if (!validCheckoutUrl(data.checkoutUrl)) throw Error("Checkout outcome could not be confirmed.");
         uncertain = false; update({ status: "checkout", operation: "upgrade", data: context, toPlan, message: "Opening checkout. Your current access stays unchanged until verified payment." });
         navigate(data.checkoutUrl);
       } catch (error) {

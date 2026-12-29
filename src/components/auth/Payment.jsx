@@ -33,9 +33,11 @@ export const Payment = () => {
   const currentPlan = hasTalentPublicAccess(subscriptionState);
   const { state: handoff } = useLocation();
   const firstEmployerPurchase = userType === "employer" && handoff?.firstEmployerPurchase === true && handoff.plan === plan;
+  const noChargePurchase = userType === "employer" && handoff?.noChargePurchase === true && handoff.plan === plan;
+  const discountHandoff = firstEmployerPurchase || noChargePurchase;
   const discount = useCheckoutDiscount({ role: userType, plan, enabled: validPlan && !currentPlan,
-    firstEmployerPurchase, initialCode: firstEmployerPurchase ? handoff.code : undefined });
-  const blockedHandoff = firstEmployerPurchase && Boolean(discount.code) && !discount.quote;
+    firstEmployerPurchase, initialCode: discountHandoff ? handoff.code : undefined });
+  const blockedHandoff = discountHandoff && Boolean(discount.code) && !discount.quote;
   const fullPrice = discount.price.amount;
   const payment = useDiscountPayment(discount.owner, plan, firstEmployerPurchase);
   const owner = useIntroOwner(userType);
@@ -53,10 +55,14 @@ export const Payment = () => {
     if (["ready", "unknown"].includes(payment.phase)) return probe();
   }, [payment.phase, probe]);
   const earlierPayment = pendingPayment.state?.unresolved === true;
+  const previous = pendingPayment.state;
+  const differentPurchase = earlierPayment && previous?.plan && (previous.intro || previous.plan !== plan);
+  const canContinue = !earlierPayment || (!differentPurchase && previous?.canSwitch);
+  const verifiedClosed = previous?.status === "closed" && !previous.unresolved;
   const provider = paymentProviderName(earlierPayment
     ? pendingPayment.state.provider ?? (payment.attempt?.checkoutUrl ? "flutterwave" : undefined)
     : payment.attempt?.checkoutUrl ? "flutterwave" : discount.price.provider);
-  const resumed = pendingPayment.state?.status === "open" ? pendingPayment.state : null;
+  const resumed = !differentPurchase && previous?.status === "open" ? previous : null;
 
   const anotherPlan = payment.entry && payment.entry.plan !== plan;
   const zero = discount.quote?.payableMinor === 0;
@@ -103,7 +109,7 @@ export const Payment = () => {
       return;
     }
 
-    if (earlierPayment || payment.blocksPayment() || blockedHandoff) return;
+    if (!canContinue || payment.blocksPayment() || blockedHandoff) return;
     if (discount.quote) {
       await payment.start(discount.quote);
       return;
@@ -275,7 +281,7 @@ export const Payment = () => {
                 </div>
               )}
 
-              <PendingPaymentStatus payment={pendingPayment} checkout />
+              <PendingPaymentStatus payment={pendingPayment} checkout differentPurchase={differentPurchase} />
               {payment.message && <p role="status" className="mb-3 text-sm text-gray-800">{payment.message}</p>}
               {!earlierPayment && payment.locked && !redeemed && <p role="status" className="mb-3 text-sm text-gray-800">
                 {anotherPlan ? "You have a saved discounted checkout for another plan."
@@ -297,17 +303,19 @@ export const Payment = () => {
                 className="min-h-11 w-full rounded-lg bg-gray-900 px-3 font-semibold text-white disabled:opacity-60">
                 {checkoutLabel}
               </Motion.button>)}
-              {!earlierPayment && !payment.locked && <Motion.button
+              {canContinue && !payment.locked && <Motion.button
                 type="button"
                 onClick={() => submit(plan, "payNow")}
-                disabled={loading || pending || payment.busy || discount.pending || blockedHandoff ||
+                disabled={loading || pending || pendingPayment.busy || payment.busy || discount.pending || blockedHandoff ||
                   (discount.available && discount.price.status !== "ready") || (userType === "talent" && subscriptionState.loading)}
                 aria-busy={loading || pending || payment.busy}
                 className="w-full bg-gray-900 text-white py-3 rounded-lg font-semibold hover:bg-gray-800 transition mt-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 whileTap={{ scale: loading ? 1 : 0.98 }}
               >
                 {userType === "talent" && currentPlan ? "View My Plan" : loading ? "Connecting Payment Provider..."
-                  : zero ? "Activate subscription — $0.00"
+                  : verifiedClosed && (discount.quote?.payableMinor ?? fullPrice) != null
+                    ? `Start New Checkout — ${formatCheckoutUsd(discount.quote?.payableMinor ?? fullPrice)}`
+                    : zero ? "Activate subscription — $0.00"
                     : discount.quote ? `Continue to Payment — ${formatCheckoutUsd(discount.quote.payableMinor)}`
                       : !validPlan ? "Select a Valid Plan"
                         : fullPrice == null ? "Continue to Payment" : `Continue to Payment — ${formatCheckoutUsd(fullPrice)}`}

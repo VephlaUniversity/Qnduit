@@ -2,8 +2,9 @@ import PendingPaymentStatus from "../subscriptions/PendingPaymentStatus";
 import { usePendingPayment } from "../hooks/usePendingPayment";
 import { useIntroOwner, useSignupIntro } from "../hooks/useSignupIntro";
 import IntroBillingPrice from "../subscriptions/IntroBillingPrice";
-import { useEffect, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useEmployerSubscription } from "../hooks/useEmployerSubscription";
+import { useEmployerPlanRequest } from "../hooks/useEmployerPlanRequest";
 import EmployerPlanRequests from "./EmployerPlanRequests";
 import { employerPlanName } from "../utils/employerSubscription";
 import { formatSubscriptionTimestamp, subscriptionStatusLabel } from "../utils/subscriptionDates";
@@ -11,15 +12,17 @@ import SubscriptionDates from "../subscriptions/SubscriptionDates";
 import UserSubscriptionCancellation from "../subscriptions/UserSubscriptionCancellation";
 
 export const MyPackages = () => {
-  const { data, loading, error, refresh } = useEmployerSubscription();
+  const requests = useEmployerPlanRequest();
+  const refreshButton = useRef(null);
+  const { data, loading, error, refresh, refreshAfterChange } = useEmployerSubscription(requests.refresh, requests.waitForSubmission);
   const owner = useIntroOwner("employer");
-  const intro = useSignupIntro("employer", owner, true, { signup: false, refresh });
-  const pendingPayment = usePendingPayment(owner, refresh);
-  const [cancellationRevision, setCancellationRevision] = useState(0);
-  const refreshAfterCancellation = () => {
-    refresh();
-    setCancellationRevision(revision => revision + 1);
-  };
+  const intro = useSignupIntro("employer", owner, true, { signup: false, refresh: refreshAfterChange });
+  const pendingPayment = usePendingPayment(owner, refreshAfterChange);
+  async function refreshPlan() {
+    if (pendingPayment.state?.unresolved) return refresh();
+    await pendingPayment.refresh(undefined, { identityOnly: true });
+    return refresh();
+  }
   const status = data?.subscriptionStatus, subscription = data?.subscription;
   const currentPlan = status?.effectivePlan;
   const graceEndsAt = status?.graceEndsAt;
@@ -27,13 +30,13 @@ export const MyPackages = () => {
     if (!graceEndsAt) return;
     const deadline = Date.parse(graceEndsAt);
     if (!Number.isFinite(deadline)) return;
-    const timer = setTimeout(refresh, Math.max(0, deadline - Date.now()));
+    const timer = setTimeout(refreshAfterChange, Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
-  }, [graceEndsAt, refresh]);
+  }, [graceEndsAt, refreshAfterChange]);
   return <div className="p-4 md:p-6 lg:p-8">
     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold text-white">My Packages</h1>
-      <button type="button" onClick={refresh} disabled={loading} className="rounded border border-blue-500 px-4 py-2 text-blue-400 disabled:opacity-50">Refresh plan</button>
+      <button ref={refreshButton} type="button" onClick={refreshPlan} disabled={loading || pendingPayment.busy || requests.result.status === "sending"} className="rounded border border-blue-500 px-4 py-2 text-blue-400 disabled:opacity-50">Refresh plan</button>
     </div>
     <PendingPaymentStatus payment={pendingPayment} />
       {intro.notice && <p role="status" className="mb-5 text-sm text-gray-300">{intro.notice}</p>}
@@ -61,13 +64,13 @@ export const MyPackages = () => {
       {(status.paidEligible || status.introRenewalManaged) && (
         <UserSubscriptionCancellation
           status={status}
-          onCancelled={refreshAfterCancellation}
+          onCancelled={refreshAfterChange}
         />
       )}
       {status.cancellation.scheduled && status.paidEligible && <p>Cancellation is scheduled for the end of the paid period.</p>}
     </section>}
-    {data && !error && <EmployerPlanRequests key={data.accountId} currentPlan={currentPlan} onApplied={refresh}
-      intro={currentPlan === "free" && { blocked: intro.blocked }} cancellationRevision={cancellationRevision} />}
+    {data && !error && <EmployerPlanRequests key={data.accountId} currentPlan={currentPlan} refresh={refresh} requests={requests} switchingPurchase={pendingPayment.state?.canSwitch} loading={loading} refreshButton={refreshButton}
+      intro={currentPlan === "free" && { blocked: intro.blocked }} />}
   </div>;
 };
 export default MyPackages;

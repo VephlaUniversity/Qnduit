@@ -1,3 +1,4 @@
+import { switchable } from "./checkoutSwitch.js";
 import TalentPayment from "../models/TalentPayment.js";
 import EmployerPayment from "../models/EmployerPayment.js";
 import { TALENT_PLANS } from "../config/talentPlans.js";
@@ -6,7 +7,7 @@ import { DiscountCheckoutAttempt } from "../models/DiscountCheckoutAttempt.js";
 import { getBachsSubscription } from "../utils/bachs.js";
 import { IntroOfferAttempt } from "../models/IntroOffer.js";
 import { SubscriptionCharge, SubscriptionDowngrade } from "../models/SubscriptionLifecycle.js";
-import { activateVerifiedSubscription, releaseClosedCheckout, findUnresolvedSubscriptionPayment, hasUnresolvedSubscriptionPayment, withSubscriptionLifecycleTransaction } from "./subscriptionLifecycle.js";
+import { activateVerifiedSubscription, reconcileEmployerBachsIdentity, releaseClosedCheckout, findUnresolvedSubscriptionPayment, hasUnresolvedSubscriptionPayment, withSubscriptionLifecycleTransaction } from "./subscriptionLifecycle.js";
 import { releaseDiscountReservation } from "./discountRelease.js";
 import { activateVerifiedIntro, reconcileBachsIntroCheckout } from "./introOffer.js";
 import { settleVerifiedIntroRenewal } from "./introRenewal.js";
@@ -20,7 +21,10 @@ async function pendingNativeUpgrade(role, accountId, session) {
     role, account: accountId, status: "awaiting_payment", "providerUpgrade.subscriptionId": { $exists: true },
   }).select("toPlan providerUpgrade").session(session).lean();
 }
-const description = payment => payment ? { provider: payment.provider, plan: payment.plan } : {};
+const description = (payment, intro) => ({
+  provider: payment.provider, plan: payment.plan, amount: payment.amount, currency: payment.currency,
+  intro: payment.type === "subscription_intro", renewalPlan: intro?.consent?.renewalPlan,
+});
 
 // After a winner commits there may be no selected checkout. Keep earlier
 // sessions observable for late settlement, without offering to resume them.
@@ -43,18 +47,20 @@ export async function pendingPaymentStatus(user) {
         [user.role]: user._id, "metadata.retryRoot": payment.metadata.retryRoot, activationOutcome: "activated",
       }).session(context.session)) return { unresolved: false };
       let canResume = false;
+      let intro;
       if (payment.provider === "bachs" && payment.providerCheckoutId &&
           String(context.state.pendingPayment) === String(payment._id)) {
-        const intro = payment.type === "subscription_intro" && await IntroOfferAttempt.findOne({
-          payment: payment._id, status: "ready",
+        intro = payment.type === "subscription_intro" && await IntroOfferAttempt.findOne({
+          _id: payment.txRef, payment: payment._id, role: user.role, account: user._id, status: "ready",
         }).select("+checkoutUrl").session(context.session).lean();
         canResume = isIntroCheckoutUrl("bachs", intro?.checkoutUrl ?? payment.metadata?.checkoutUrl);
       }
-      return { unresolved: true, ...description(payment), canResume, resumeRef: canResume ? payment.txRef : undefined };
+      return { unresolved: true, canSwitch: Boolean(switchable(payment)), ...description(payment, intro), canResume, resumeRef: canResume ? payment.txRef : undefined };
     }
     const upgrade = await pendingNativeUpgrade(user.role, user._id, context.session);
+    const savedSelection = Boolean(context.state.checkoutSwitch && context.state.checkoutSwitch.generation === context.state.generation);
     return upgrade ? { unresolved: true, provider: "bachs", plan: upgrade.toPlan }
-      : { unresolved: await hasUnresolvedSubscriptionPayment(scope) };
+      : { unresolved: savedSelection || await hasUnresolvedSubscriptionPayment(scope), canSwitch: savedSelection };
   });
 }
 
@@ -90,10 +96,14 @@ export async function recordFailedCollection(role, payment, chargeId) {
   } });
 }
 
-export async function refreshPendingPayment(user, merchant) {
+export async function refreshPendingPayment(user, merchant, { identityOnly = false } = {}) {
+  if (identityOnly) return { identityRecovered: user.role === "employer" && await reconcileEmployerBachsIdentity(user._id) };
   let result = await checkPayment(user, merchant);
   if (result.status === "closed" && result.unresolved) result = await checkPayment(user, merchant);
   const { payment, ...response } = result;
+  if (user.role === "employer" && !response.unresolved && ["none", "closed"].includes(response.status)) {
+    if (await reconcileEmployerBachsIdentity(user._id)) return { ...response, identityRecovered: true };
+  }
   if (!payment || payment.provider !== "bachs" || !["subscription", "subscription_intro"].includes(payment.type) ||
       payment.metadata?.discountCheckoutAttemptId || payment.metadata?.upgradeRequest || payment.metadata?.introRenewalRef ||
       !["open", "unconfirmed", "processing", "unavailable"].includes(result.status)) return response;
@@ -142,7 +152,7 @@ async function checkPayment(user, merchant, expected) {
       return { payment, prior, unresolved: true };
     }
     const upgrade = await pendingNativeUpgrade(role, accountId, context.session);
-    return { upgrade, unresolved: Boolean(upgrade) || await hasUnresolvedSubscriptionPayment(scope) };
+    return { upgrade, canSwitch: Boolean(context.state.checkoutSwitch && context.state.checkoutSwitch.generation === context.state.generation), unresolved: Boolean(upgrade) || await hasUnresolvedSubscriptionPayment(scope) };
   });
   const { payment, upgrade } = observed;
   if (upgrade) {
@@ -158,7 +168,7 @@ async function checkPayment(user, merchant, expected) {
       return { ...context, status: "unavailable" };
     }
   }
-  if (!payment) return { status: observed.unresolved ? "unconfirmed" : "none", unresolved: observed.unresolved };
+  if (!payment) return { canSwitch: observed.canSwitch, status: observed.unresolved || observed.canSwitch ? "unconfirmed" : "none", unresolved: observed.unresolved || observed.canSwitch };
   if (payment.activationOutcome === "duplicate_checkout") {
     return { status: "duplicate", unresolved: true };
   }
@@ -175,10 +185,10 @@ async function checkPayment(user, merchant, expected) {
   return latest;
 }
 
-async function verifyCheckout(user, merchant, payment) {
+export async function verifyCheckout(user, merchant, payment) {
   const { role, _id: accountId } = user;
-  const saved = description(payment);
-  const response = (status, extra = {}) => ({ ...saved, payment, status, unresolved: true, ...extra });
+  let saved = description(payment);
+  const response = (status, extra = {}) => ({ ...saved, canSwitch: Boolean(switchable(payment)), payment, status, unresolved: true, ...extra });
   const settled = async status => ({ ...await pendingPaymentStatus(user), status });
   try {
     const renewals = introMerchantFor(merchant, payment.provider)?.renewals;
@@ -199,6 +209,7 @@ async function verifyCheckout(user, merchant, payment) {
       _id: payment.txRef, role, account: accountId, payment: payment._id,
     }).select("+checkoutUrl").lean();
 
+    if (intro) saved = description(payment, intro);
     if (payment.provider === "bachs" && intro) {
       const result = await reconcileBachsIntroCheckout({ txRef: payment.txRef, merchant });
       if (result?.state === "redeemed") return settled("successful");
@@ -214,7 +225,7 @@ async function verifyCheckout(user, merchant, payment) {
     }
     const checkoutUrl = discount?.initialization?.checkoutUrl ?? intro?.checkoutUrl ?? payment.metadata?.checkoutUrl;
     const result = payment.provider === "bachs"
-      ? await readBachsPendingPayment(payment, checkoutUrl)
+      ? await readBachsPendingPayment(payment, checkoutUrl, { expectedCustomer: intro?.providerCustomerId ?? intro?.sharedCustomerId })
       : await readFlutterwavePendingPayment({
         txRef: payment.txRef, checkoutUrl,
         expiresAt: discount?.initialization?.providerExpiresAt ?? payment.metadata?.checkoutExpiresAt,
@@ -258,7 +269,7 @@ async function verifyCheckout(user, merchant, payment) {
         }) };
         if (!current || !["pending", "failed"].includes(current.status) ||
             String(state.pendingPayment) !== String(payment._id)) return response("unconfirmed");
-        return response("open", { resumeRef: payment.txRef, checkoutUrl: result.checkoutUrl, amount: payment.amount, currency: payment.currency });
+        return response("open", { resumeRef: payment.txRef, checkoutUrl: result.checkoutUrl, expiresAt: result.expiresAt });
       });
     }
     return response(result.status);

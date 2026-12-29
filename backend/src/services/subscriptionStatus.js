@@ -39,7 +39,8 @@ export async function loadSubscriptionEvidence({ accountId, role, session = null
   const account = await adapter.account.findById(accountId).select(invoice
     ? "_id accountStatus isVerified selectedPlan paymentStatus email firstName lastName fullName companyName displayName"
     : "_id accountStatus isVerified selectedPlan paymentStatus").session(session).lean();
-  const subscriptionFields = "plan status provider currentPeriodStart currentPeriodEnd introExpiresAt graceEndsAt +introOfferRef cancelAtPeriodEnd canceledAt endedAt lastTxRef lastTransactionId grantAttemptId accessPlan accessPlanHistory accessPlanGeneration";
+  const subscriptionFields = "plan status provider currentPeriodStart currentPeriodEnd introExpiresAt graceEndsAt +introOfferRef cancelAtPeriodEnd canceledAt endedAt lastTxRef lastTransactionId grantAttemptId accessPlan accessPlanHistory accessPlanGeneration" +
+    (role === "employer" ? " providerSubscriptionId providerCustomerId providerProductId" : "");
   let subscription, ambiguousSubscription = false;
   if (invoice) {
     // Do not choose a plausible invoice if historical/migrated records violate

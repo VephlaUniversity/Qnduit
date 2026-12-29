@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useIntroOffer } from "../hooks/useIntroOffer";
 import { IntroCheckout } from "./IntroOffer";
+import { employerPlanName } from "../utils/employerSubscription";
+import { formatCheckoutUsd } from "../hooks/useCheckoutDiscount";
 import { paymentProviderName } from "../utils/paymentProviderName";
 
 const messages = {
@@ -27,16 +29,44 @@ function RetryIntro({ state, busy, className }) {
   </>;
 }
 
-export default function PendingPaymentStatus({ payment, checkout = false }) {
+export default function PendingPaymentStatus({ payment, checkout = false, differentPurchase = false }) {
   const { state, busy, refresh, resume } = payment;
   // Each refresh returns a new result, even when it keeps the same retryRef.
   const [confirmFor, setConfirmFor] = useState(null);
+  const checked = useRef(null);
+  const refreshedAtExpiry = useRef(null);
+  const [now, setNow] = useState(Date.now);
+  const expiry = state?.status === "open" ? Date.parse(state.expiresAt) : NaN;
+  const seconds = Math.max(0, Math.ceil((expiry - now) / 1000));
+
+  useEffect(() => {
+    if (!checkout || busy || state?.status || !state?.canResume || checked.current === state.resumeRef) return;
+    checked.current = state.resumeRef;
+    void refresh();
+  }, [busy, checkout, refresh, state]);
+
+  useEffect(() => {
+    if (!checkout || !Number.isFinite(expiry)) return;
+    const timer = setInterval(() => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= expiry) clearInterval(timer);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [checkout, expiry]);
+
+  useEffect(() => {
+    if (!checkout || busy || seconds !== 0 || !state?.resumeRef || refreshedAtExpiry.current === state.resumeRef) return;
+    refreshedAtExpiry.current = state.resumeRef;
+    void refresh();
+  }, [busy, checkout, refresh, seconds, state?.resumeRef]);
+
   if (!state?.unresolved && !state?.status) return null;
 
   const settled = ["successful", "duplicate", "none"].includes(state.status);
   const pending = state.unresolved && !settled;
   const resumable = pending && (state.canResume || (state.status === "open" && Boolean(state.checkoutUrl)));
-  const showReplacement = pending && state.retryRef && ["open", "unconfirmed", "processing", "unavailable"].includes(state.status);
+  const showReplacement = !differentPurchase && pending && state.retryRef && ["open", "unconfirmed", "processing", "unavailable"].includes(state.status);
   const confirming = showReplacement && confirmFor === state;
   const provider = paymentProviderName(state.provider);
   const primary = checkout ? `${checkoutButton} border-transparent bg-gray-900 text-white enabled:hover:bg-gray-800`
@@ -54,9 +84,15 @@ export default function PendingPaymentStatus({ payment, checkout = false }) {
 
   return <div className={`my-3 space-y-2 text-sm ${checkout ? "text-gray-700" : "text-gray-200"}`}>
     <div className="flex flex-wrap items-center gap-x-2">
-      <span role="status">{message ?? "Refresh payment status to check your unfinished checkout."}</span>
+      {differentPurchase && Number.isFinite(state.amount)
+        ? <span>Previous checkout: {formatCheckoutUsd(Math.round(state.amount * 100))} {state.intro
+          ? `Intro${state.renewalPlan ? `, then ${state.renewalPlan === "public" ? "Public Listing" : employerPlanName(state.renewalPlan)}` : ""}`
+          : state.plan === "public" ? "Public Listing" : employerPlanName(state.plan)}.</span>
+        : <span role="status">{message ?? "Refresh payment status to check your unfinished checkout."}</span>}
       {resumable && replacement}
     </div>
+    {checkout && seconds > 0 && <p>Your previous checkout expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}.</p>}
+    {differentPurchase && pending && ["processing", "unconfirmed", "unavailable"].includes(state.status) && <p role="status">{message}</p>}
     {pending && <>
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         {resumable && <button type="button" onClick={resume} disabled={busy} className={primary}>

@@ -33,6 +33,7 @@ const attempt = new mongoose.Schema({
   signup: Boolean,
   returnPaymentId: String,
   replacedBy: String,
+  switchedTo: String,
   returnState: { type: String, enum: ["pending", "declined", "cancelled"] },
   checkoutUrl: { type: String, select: false },
   transactionId: String,

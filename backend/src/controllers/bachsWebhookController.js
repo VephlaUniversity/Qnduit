@@ -9,6 +9,7 @@ import { bachsSavedCardEvent } from "../config/introMerchants.js";
 import { IntroOfferAttempt } from "../models/IntroOffer.js";
 import { introMerchantFor, verifyBachsIntroPayment } from "../services/introProviders.js";
 import { closeBachsIntroCheckout, reconcileBachsIntroCheckout } from "../services/introOffer.js";
+import { readBachsPendingPayment } from "../services/pendingPaymentGateway.js";
 import { closePendingPayment, recordFailedCollection } from "../services/pendingPayment.js";
 import { settleVerifiedIntroRenewal } from "../services/introRenewal.js";
 import TalentPayment from "../models/TalentPayment.js";
@@ -279,10 +280,17 @@ async function processCollectionSucceeded(data) {
     };
   }
 
+  let verified = transaction;
+  if (role === "employer" && payment.type === "subscription") {
+    const evidence = await readBachsPendingPayment(payment).catch(() => null);
+    verified = evidence?.status === "successful" && evidence.transaction.id === transaction.id
+      ? evidence.transaction
+      : { ...transaction, providerCustomerId: undefined };
+  }
   const result = await activateVerifiedSubscription({
     role,
     paymentId: payment._id,
-    transaction,
+    transaction: verified,
   });
 
   return {

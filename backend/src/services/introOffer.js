@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+import process from "node:process";
 import { createHmac, randomUUID } from "node:crypto";
 import EmployerPayment from "../models/EmployerPayment.js";
 import { getActiveSubscriptionPaymentProvider } from "../config/paymentProvider.js";
@@ -115,7 +117,7 @@ async function bindBachsCustomer(filter, role, account, customerId) {
   return result.matchedCount === 1;
 }
 
-export async function startIntroCheckout({ retryRef, checkExisting, role, accountId, merchant, accepted, termsVersion, renewalPlan = role === "talent" ? "public" : undefined, signup = false }) {
+export async function startIntroCheckout({ retryRef, switchRef, checkExisting, role, accountId, merchant, accepted, termsVersion, renewalPlan = role === "talent" ? "public" : undefined, signup = false }) {
   const provider = getActiveSubscriptionPaymentProvider();
   merchant = introMerchantFor(merchant, provider);
   if (!canOfferIntro(merchant, role)) throw fail(503, "UNAVAILABLE", "Intro checkout is currently unavailable.");
@@ -132,7 +134,7 @@ export async function startIntroCheckout({ retryRef, checkExisting, role, accoun
   }
   if (provider === "bachs") await IntroOfferAttempt.init();
   const redirectUrl = new URL(role === "talent" ? "/api/payments/callback" : "/api/payments/employer/payment/callback", process.env.BACKEND_URL);
-  const existing = provider === "bachs" && retryRef === undefined
+  const existing = provider === "bachs" && retryRef === undefined && switchRef === undefined
     ? await checkExisting?.({ role, accountId, type: "subscription_intro", plan: terms.trialPlan, merchant }) : null;
   const reservation = await withSubscriptionLifecycleTransaction(role, accountId, async context => {
     const { account, Payment, state, session } = context;
@@ -147,7 +149,8 @@ export async function startIntroCheckout({ retryRef, checkExisting, role, accoun
 
     const txRef = "QND-INTRO-" + randomUUID();
     const retry = await replaceCheckout({ ...context, role, accountId },
-      { retryRef, provider, type: "subscription_intro", plan: terms.trialPlan, renewalPlan, txRef });
+      { retryRef, switchRef, provider, type: "subscription_intro", plan: terms.trialPlan, renewalPlan, txRef,
+        amount: terms.initialMinor / 100, currency: terms.currency, termsVersion, renewalMinor: terms.renewalMinor });
     const previous = await IntroOfferAttempt.findOne({
       replacedBy: { $exists: false },
       role, account: accountId, status: { $in: checkoutStates },
@@ -318,6 +321,10 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
 
       let outcome = "intro_activated";
       if (!exact || Boolean(attempt.bachsTrialProductId) !== Boolean(transaction.nativeTrial)) outcome = "intro_verification_mismatch";
+      else if (payment.metadata?.switchedTo && transaction.nativeTrial && transaction.agreement?.customerId && transaction.agreement?.paymentMethodId) {
+        outcome = "duplicate_checkout";
+        payment.set("metadata.refundReview", "pending");
+      }
       else if (!hasCurrentIntroConsent(attempt.consent, role)) outcome = "intro_terms_superseded";
       else if (provider === "bachs" && (!transaction.agreement?.customerId || !transaction.agreement?.paymentMethodId)) outcome = "intro_card_agreement_unavailable";
       else if (!claimCard && (!revised || !introMerchantReady(merchant, role, role === "talent" && !paidTalent))) outcome = "intro_merchant_unavailable";
@@ -374,7 +381,7 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
       }
       await attempt.save({ session });
       await SubscriptionLifecycle.updateOne({ _id: state._id, ...(!activated && { pendingPayment: payment._id }) }, {
-        $unset: { pendingPayment: "" },
+        $unset: { pendingPayment: "", ...(activated && { checkoutSwitch: 1 }) },
         ...(activated ? { $set: { activePayment: payment._id } } : {}),
       }, { session });
       return { activated, reason: outcome };
@@ -414,7 +421,7 @@ export async function closeBachsIntroCheckout({ txRef, checkoutId, outcome }) {
 export async function reconcileBachsIntroCheckout({ txRef, checkoutId, merchant, savedEvidence }) {
   const attempt = await IntroOfferAttempt.findOne({ _id: txRef, provider: "bachs" }).lean();
   if (!attempt) return null;
-  if (["redeemed", "reconciliation", "rejected"].includes(attempt.status)) return { state: attempt.status };
+  if (["redeemed", "reconciliation"].includes(attempt.status) || (attempt.status === "rejected" && !attempt.switchedTo)) return { state: attempt.status };
   if (attempt.providerCheckoutId && checkoutId && attempt.providerCheckoutId !== checkoutId) return { state: "mismatch" };
   merchant = introMerchantFor(merchant, "bachs");
   if (!attempt.providerCheckoutId || typeof merchant?.checkout?.verify !== "function") return { state: "pending" };
@@ -424,7 +431,7 @@ export async function reconcileBachsIntroCheckout({ txRef, checkoutId, merchant,
     async bindCustomer(providerCustomerId) {
       try {
         return await bindBachsCustomer({ _id: attempt._id, providerCheckoutId: attempt.providerCheckoutId,
-          status: { $in: checkoutStates } }, attempt.role, attempt.account, providerCustomerId);
+          status: { $in: attempt.status === "rejected" && attempt.switchedTo ? ["rejected"] : checkoutStates } }, attempt.role, attempt.account, providerCustomerId);
       } catch (error) {
         if (error.code !== 11000) throw error;
         return false;
@@ -484,11 +491,26 @@ async function verifySignupIntro(attempt, id, merchant) {
   });
 }
 
-export async function signupIntroReturn({ role, txRef, transactionId, checkoutId, cancelled, merchant }) {
+export async function signupIntroReturn({ role, txRef, transactionId, checkoutId, cancelled, merchant, expectedProvider }) {
   if (typeof txRef !== "string" || !signupRef.test(txRef)) return null;
   const attempt = await IntroOfferAttempt.findOne({ _id: txRef, role }).lean();
+  if (!attempt || (expectedProvider && introProvider(attempt) !== expectedProvider)) return null;
+  if (role === "employer" && expectedProvider === "bachs") {
+    if (checkoutId !== undefined && (typeof checkoutId !== "string" || !checkoutId ||
+        checkoutId !== attempt.providerCheckoutId)) return null;
+    if (!attempt.providerCheckoutId || !await EmployerPayment.exists({
+      _id: attempt.payment, employer: attempt.account, txRef, type: "subscription_intro",
+      provider: "bachs", providerCheckoutId: attempt.providerCheckoutId,
+    })) return null;
+    // Bachs can return just tx_ref. Verification uses the checkout ID stored at launch.
+    let result;
+    try { result = await reconcileBachsIntroCheckout({ txRef, checkoutId, merchant }); }
+    catch { /* My Packages can retry verification for the signed-in owner. */ }
+    return new URL(result?.state === "rejected" ? "/employer/payment/cancelled" : "/dashboard/packages",
+      process.env.FRONTEND_URL).href;
+  }
   const revised = [...revisedIntroVersions, ...bachsEmployerVersions].includes(attempt?.consent?.version);
-  if (!attempt || (!attempt.signup && !revised)) return null;
+  if (!attempt.signup && !revised) return null;
   const bachs = introProvider(attempt) === "bachs";
   const hasId = bachs ? typeof checkoutId === "string" && Boolean(checkoutId) : typeof transactionId === "string" && providerId.test(transactionId);
   let bachsReturn;

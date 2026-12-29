@@ -83,7 +83,7 @@ function LegacyCancellation({ onCancelled }) {
         throw new Error("The cancellation preview could not be verified.");
       }
 
-      setPreview({ previewToken });
+      setPreview({ previewToken, requestId: crypto.randomUUID() });
     } catch (error) {
       toast.error(
         friendlyError(
@@ -112,7 +112,7 @@ function LegacyCancellation({ onCancelled }) {
         `${API_BASE_URL}/api/payments/cancellation`,
         {
           previewToken: preview.previewToken,
-          requestId: crypto.randomUUID(),
+          requestId: preview.requestId,
         },
         {
           headers: { Authorization: `Bearer ${token}` },
@@ -126,7 +126,11 @@ function LegacyCancellation({ onCancelled }) {
       }
 
       setPreview(null);
-      toast.success("Your subscription has been canceled.");
+      if (response.data.superseded && response.data.notice) toast.info(response.data.notice);
+      else if (response.data.billingStatus === "pending") toast.info(
+        "Your plan is Free. Bachs has not confirmed the renewal stop yet. Check Payment Status before subscribing again."
+      );
+      else toast.success("Your subscription has been canceled.");
 
       // Refresh subscription data from the backend.
       await onCancelled?.();

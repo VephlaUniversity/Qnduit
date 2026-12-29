@@ -1,3 +1,4 @@
+import { continueCheckoutSelection } from "../services/checkoutSwitch.js";
 import { EMPLOYER_PLANS } from "../config/employerPlans.js";
 import { TALENT_PLANS } from "../config/talentPlans.js";
 import { createEmployerUpgradeCheckout } from "./employerUpgradeController.js";
@@ -22,7 +23,7 @@ import {
 } from "../config/paymentProvider.js";
 
 import {
-  createBachsCheckoutSession, getBachsProduct, getBachsFeePreference,
+  bachsCheckoutReturnUrls, createBachsCheckoutSession, getBachsProduct, getBachsFeePreference,
 } from "../utils/bachs.js";
 
 import { isIntroCheckoutUrl } from "../services/introProviders.js";
@@ -52,7 +53,7 @@ async function validateTalentProduct(price) {
   }
 }
 
-async function launchSubscriptionCheckout({ retryRef, role, account, plan, price, provider, txRef }) {
+async function launchSubscriptionCheckout({ retryRef, switchRef, role, account, plan, price, provider, txRef }) {
   const employer = role === "employer";
   const prefix = employer ? "/employer/payment" : "/payment";
   const callback = employer ? "/api/payments/employer/payment/callback" : "/api/payments/callback";
@@ -71,15 +72,13 @@ async function launchSubscriptionCheckout({ retryRef, role, account, plan, price
 
   if (!employer && provider === "bachs") await validateTalentProduct(price);
   const payment = await initiateSubscriptionCheckout({
-    checkExisting, retryRef, role, accountId: account._id, plan, txRef, amount: price.amount, currency: price.currency, provider,
+    checkExisting, retryRef, switchRef, role, accountId: account._id, plan, txRef, amount: price.amount, currency: price.currency, provider,
     ...(provider === "bachs" ? { providerProductId: price.bachsProductId } : { paymentPlanId: price.paymentPlanId }),
   });
   if (payment.reused) return payment;
   const Payment = employer ? EmployerPayment : TalentPayment;
   // Bachs Sandbox rejects loopback return URLs. Its hosted completion page
   // can finish independently, and the customer can refresh from QNDUIT.
-  const localBachsSandbox = provider === "bachs" && process.env.BACHS_API_KEY?.trim().startsWith("sk_sandbox_") &&
-    ["localhost", "127.0.0.1", "[::1]"].includes(redirect.hostname);
 
   const customer = { email: account.email, name: (employer ? account.displayName : account.fullName) ||
     `${account.firstName || ""} ${account.lastName || ""}`.trim() };
@@ -89,7 +88,7 @@ async function launchSubscriptionCheckout({ retryRef, role, account, plan, price
       const checkout = await createBachsCheckoutSession({
         product_cart: [{ product_id: price.bachsProductId, quantity: 1 }],
         billing_currency: price.currency, payment_method_types: ["USD_CARD"], customer, reference: txRef,
-        ...(!localBachsSandbox && { success_url: redirect.href, cancel_url: new URL(`${prefix}/cancelled`, base).href }),
+        ...bachsCheckoutReturnUrls(redirect.href, new URL(`${prefix}/cancelled`, base).href),
         metadata: { role, accountId: String(account._id), plan, txRef },
       }, { idempotencyKey: `qnduit-checkout-${txRef}` });
       if (typeof checkout.checkout_id !== "string" || !checkout.checkout_id) throw new Error();
@@ -213,7 +212,9 @@ export const createCheckoutSession = async (
         .randomBytes(4)
         .toString("hex")}`;
 
-    return res.json(await launchSubscriptionCheckout({ retryRef: req.body.retryRef, role: "talent", account: talent, plan, price: selectedPlan, provider, txRef }));
+    return res.json(await continueCheckoutSelection({
+      user: req.user, merchant: req.app.locals.introOfferMerchant, type: "subscription", plan, retryRef: req.body.retryRef,
+    }, switchRef => launchSubscriptionCheckout({ retryRef: req.body.retryRef, switchRef, role: "talent", account: talent, plan, price: selectedPlan, provider, txRef })));
   } catch (error) {
     console.error(
       "TALENT checkout initialization error:",
@@ -418,7 +419,9 @@ export const createEmployerCheckoutSession = async (
       .randomBytes(4)
       .toString("hex")}`;
 
-    return res.json(await launchSubscriptionCheckout({ retryRef: req.body.retryRef, role: "employer", account: employer, plan, price: selectedPlan, provider, txRef }));
+    return res.json(await continueCheckoutSelection({
+      user: req.user, merchant: req.app.locals.introOfferMerchant, type: "subscription", plan, retryRef: req.body.retryRef,
+    }, switchRef => launchSubscriptionCheckout({ retryRef: req.body.retryRef, switchRef, role: "employer", account: employer, plan, price: selectedPlan, provider, txRef })));
   } catch (error) {
     console.error(
       "EMPLOYER checkout initialization error:",
@@ -430,6 +433,15 @@ export const createEmployerCheckoutSession = async (
 };
 
 // EMPLOYER FLUTTER CALLBAACK
+
+export async function employerIntroCallback(req, res) {
+  res.set("Cache-Control", "no-store");
+  const redirect = await signupIntroReturn({
+    role: "employer", expectedProvider: "bachs", txRef: req.query.tx_ref,
+    checkoutId: req.query.checkout_id, merchant: req.app.locals.introOfferMerchant,
+  });
+  return res.redirect(redirect ?? new URL("/dashboard/packages", process.env.FRONTEND_URL).href);
+}
 
 export const employerFlutterwaveCallback = async (
   req,

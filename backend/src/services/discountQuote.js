@@ -134,6 +134,7 @@ export async function resolveDiscountCheckout(user, input, session = null) {
   } else if (input.firstEmployerPurchase) {
     throw discountFailure(409, "DISCOUNT_FIRST_EMPLOYER_PURCHASE_ZERO", "Use a discount with a positive payable total for this upgrade.");
   }
+  if (pricing.payableMinor === 0 && upgrade?.fromPlan === "free") upgrade = undefined;
   if (pricing.payableMinor === 0 && !upgrade) {
     if (role === "employer" && await EmployerSubscription.exists({ employer: _id, status: "active" }).session(session)) {
       throw discountFailure(409, "SUBSCRIPTION_ALREADY_ACTIVE", "You already have an active subscription.");
