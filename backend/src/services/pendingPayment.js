@@ -1,4 +1,4 @@
-import { switchable } from "./checkoutSwitch.js";
+import { recoveryWindow, switchable } from "./checkoutSwitch.js";
 import TalentPayment from "../models/TalentPayment.js";
 import EmployerPayment from "../models/EmployerPayment.js";
 import { TALENT_PLANS } from "../config/talentPlans.js";
@@ -11,7 +11,7 @@ import { activateVerifiedSubscription, reconcileEmployerBachsIdentity, releaseCl
 import { releaseDiscountReservation } from "./discountRelease.js";
 import { activateVerifiedIntro, reconcileBachsIntroCheckout } from "./introOffer.js";
 import { settleVerifiedIntroRenewal } from "./introRenewal.js";
-import { introMerchantFor, isIntroCheckoutUrl } from "./introProviders.js";
+import { introMerchantFor } from "./introProviders.js";
 import { readBachsPendingPayment, readFlutterwavePendingPayment } from "./pendingPaymentGateway.js";
 
 const target = (user, context) => ({ ...context, role: user.role, accountId: user._id });
@@ -46,16 +46,14 @@ export async function pendingPaymentStatus(user) {
       if (!context.state.pendingPayment && payment.metadata?.retryRoot && await context.Payment.exists({
         [user.role]: user._id, "metadata.retryRoot": payment.metadata.retryRoot, activationOutcome: "activated",
       }).session(context.session)) return { unresolved: false };
-      let canResume = false;
-      let intro;
-      if (payment.provider === "bachs" && payment.providerCheckoutId &&
-          String(context.state.pendingPayment) === String(payment._id)) {
-        intro = payment.type === "subscription_intro" && await IntroOfferAttempt.findOne({
-          _id: payment.txRef, payment: payment._id, role: user.role, account: user._id, status: "ready",
-        }).select("+checkoutUrl").session(context.session).lean();
-        canResume = isIntroCheckoutUrl("bachs", intro?.checkoutUrl ?? payment.metadata?.checkoutUrl);
-      }
-      return { unresolved: true, canSwitch: Boolean(switchable(payment)), ...description(payment, intro), canResume, resumeRef: canResume ? payment.txRef : undefined };
+      const intro = payment.type === "subscription_intro" && await IntroOfferAttempt.findOne({
+        _id: payment.txRef, payment: payment._id, role: user.role, account: user._id,
+      }).select("consent.renewalPlan").session(context.session).lean();
+      const selected = String(context.state.pendingPayment) === String(payment._id);
+      const recovery = selected ? await recoveryWindow(payment, scope) : {};
+      return { unresolved: true, canSwitch: Boolean(switchable(payment) && !payment.metadata?.switchedTo),
+        recoveryAt: recovery.recoveryAt, ...description(payment, intro),
+        checkRef: selected && payment.provider === "bachs" && payment.providerCheckoutId ? payment.txRef : undefined };
     }
     const upgrade = await pendingNativeUpgrade(user.role, user._id, context.session);
     const savedSelection = Boolean(context.state.checkoutSwitch && context.state.checkoutSwitch.generation === context.state.generation);
@@ -107,19 +105,22 @@ export async function refreshPendingPayment(user, merchant, { identityOnly = fal
   if (!payment || payment.provider !== "bachs" || !["subscription", "subscription_intro"].includes(payment.type) ||
       payment.metadata?.discountCheckoutAttemptId || payment.metadata?.upgradeRequest || payment.metadata?.introRenewalRef ||
       !["open", "unconfirmed", "processing", "unavailable"].includes(result.status)) return response;
-  return withSubscriptionLifecycleTransaction(user.role, user._id, async ({ Payment, state, session }) => {
+  return withSubscriptionLifecycleTransaction(user.role, user._id, async ({ Payment, state, session, account }) => {
     if (String(state.pendingPayment) !== String(payment._id)) return { status: "unconfirmed", unresolved: true };
     const current = await Payment.findOne({ _id: payment._id, activationGeneration: state.generation,
       status: { $in: ["pending", "failed"] }, "metadata.collectionClosed": { $ne: true } }).session(session);
     if (!current || current.metadata?.launchingUntil > new Date()) return response;
+    const recovery = await recoveryWindow(current, { Payment, role: user.role, accountId: user._id, session });
+    const availability = { ...response, recoveryAt: recovery.recoveryAt, canReplace: Boolean(recovery.canReplace && account?.isVerified && account.accountStatus === "active") };
+    if (!recovery.canReplace || !account?.isVerified || account.accountStatus !== "active") return availability;
     const intro = current.type === "subscription_intro";
     const attempt = intro && await IntroOfferAttempt.findOne({ payment: current._id,
-      status: { $in: ["ready", "unconfirmed"] } }).session(session);
-    if (intro && !attempt) return response;
+      status: { $in: ["initializing", "ready", "unconfirmed"] } }).session(session);
+    if (intro && !attempt) return availability;
     const retryRef = current.metadata?.retryRef ?? randomUUID();
     if (!current.metadata?.retryRef) await Payment.updateOne({ _id: current._id },
       { $set: { "metadata.retryRef": retryRef } }, { session });
-    return { ...response, retryRef, intro, role: user.role, renewalPlan: attempt?.consent?.renewalPlan, renewalMinor: attempt?.consent?.renewalMinor,
+    return { ...availability, retryRef, intro, role: user.role, renewalPlan: attempt?.consent?.renewalPlan, renewalMinor: attempt?.consent?.renewalMinor,
       replacementMinor: !intro && user.role === "talent" ? Math.round(TALENT_PLANS.public.amount * 100) : undefined,
       amount: current.amount, currency: current.currency };
   });
@@ -143,8 +144,12 @@ async function checkPayment(user, merchant, expected) {
     if (payment) {
       // Recheck a replaced session too. Rotate through older siblings on
       // repeated refreshes to bound provider calls for long retry chains.
-      const prior = payment.metadata?.retryRoot && await context.Payment.findOneAndUpdate({
-        _id: { $ne: payment._id }, [role]: accountId, provider: "bachs", "metadata.retryRoot": payment.metadata.retryRoot,
+      const prior = payment.provider === "bachs" && await context.Payment.findOneAndUpdate({
+        _id: { $ne: payment._id }, [role]: accountId, provider: "bachs",
+        $or: [
+          { "metadata.switchedTo": { $exists: true } },
+          ...(payment.metadata?.retryRoot ? [{ "metadata.retryRoot": payment.metadata.retryRoot }] : []),
+        ],
         "metadata.replacedBy": { $exists: true }, "metadata.collectionClosed": { $ne: true },
         providerCheckoutId: { $type: "string" }, status: { $in: ["pending", "failed"] },
       }, { $set: { "metadata.lastProbeAt": new Date() } },
@@ -185,10 +190,40 @@ async function checkPayment(user, merchant, expected) {
   return latest;
 }
 
+export async function verifyRetryCheckout(user, merchant, retryRef) {
+  const rows = typeof retryRef === "string" && retryRef ? await withSubscriptionLifecycleTransaction(user.role, user._id, async context => {
+    const payment = await context.Payment.findOne({ _id: context.state.pendingPayment,
+      "metadata.retryRef": retryRef }).session(context.session).lean();
+    if (!payment || !(await recoveryWindow(payment, target(user, context))).canReplace) return [];
+    if (!payment.metadata?.retryRoot) return [payment];
+    return context.Payment.find({ [user.role]: user._id, "metadata.retryRoot": payment.metadata.retryRoot,
+      "metadata.collectionClosed": { $ne: true }, status: { $in: ["pending", "failed"] },
+    }).session(context.session).lean();
+  }) : [];
+  const results = await Promise.all(rows.map(row => verifyCheckout(user, merchant, row)));
+  if (!rows.length || results.some(result => ["successful", "duplicate"].includes(result.status))) {
+    throw Object.assign(new Error("Refresh payment status before continuing."), { status: 409, code: "SUBSCRIPTION_CHECKOUT_STALE" });
+  }
+}
+
+export async function confirmPendingCheckoutInitialization(user, payment, intro) {
+  const inherited = payment.metadata?.recoveryStartedAt ||
+    (payment.metadata?.retryRoot && payment.metadata.retryRoot !== payment.txRef);
+  if (!inherited || payment.metadata?.checkoutInitialized ||
+      (payment.type === "subscription_intro" && (!intro || (intro.bachsIntroFeeProductId && !intro.checkoutQuote)))) return;
+  await withSubscriptionLifecycleTransaction(user.role, user._id, async ({ Payment, state, session }) => {
+    if (String(state.pendingPayment) !== String(payment._id)) return;
+    await Payment.updateOne({ _id: payment._id, provider: "bachs", providerCheckoutId: payment.providerCheckoutId,
+      activationGeneration: state.generation, status: { $in: ["pending", "failed"] },
+      "metadata.collectionClosed": { $ne: true }, "metadata.checkoutInitialized": { $ne: true },
+    }, { $set: { "metadata.checkoutInitialized": true }, $unset: { "metadata.retryRef": 1 } }, { session });
+  });
+}
+
 export async function verifyCheckout(user, merchant, payment) {
   const { role, _id: accountId } = user;
   let saved = description(payment);
-  const response = (status, extra = {}) => ({ ...saved, canSwitch: Boolean(switchable(payment)), payment, status, unresolved: true, ...extra });
+  const response = (status, extra = {}) => ({ ...saved, canSwitch: Boolean(switchable(payment) && !payment.metadata?.switchedTo), payment, status, unresolved: true, ...extra });
   const settled = async status => ({ ...await pendingPaymentStatus(user), status });
   try {
     const renewals = introMerchantFor(merchant, payment.provider)?.renewals;
@@ -231,6 +266,7 @@ export async function verifyCheckout(user, merchant, payment) {
         expiresAt: discount?.initialization?.providerExpiresAt ?? payment.metadata?.checkoutExpiresAt,
         cardOnly: discount?.initialization?.cardOnly ?? payment.metadata?.checkoutCardOnly,
       });
+    if (result.initialized) await confirmPendingCheckoutInitialization(user, payment, intro);
     if (result.failedCharge && !discount && !payment.metadata?.upgradeRequest && !payment.metadata?.introRenewalRef) {
       await recordFailedCollection(role, payment, result.failedCharge);
     }
@@ -269,6 +305,7 @@ export async function verifyCheckout(user, merchant, payment) {
         }) };
         if (!current || !["pending", "failed"].includes(current.status) ||
             String(state.pendingPayment) !== String(payment._id)) return response("unconfirmed");
+        if (payment.provider === "bachs" && !(Date.parse(result.expiresAt) > Date.now())) return response("unconfirmed");
         return response("open", { resumeRef: payment.txRef, checkoutUrl: result.checkoutUrl, expiresAt: result.expiresAt });
       });
     }

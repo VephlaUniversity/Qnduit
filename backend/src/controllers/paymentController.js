@@ -93,7 +93,10 @@ async function launchSubscriptionCheckout({ retryRef, switchRef, role, account, 
       }, { idempotencyKey: `qnduit-checkout-${txRef}` });
       if (typeof checkout.checkout_id !== "string" || !checkout.checkout_id) throw new Error();
       fields = { providerCheckoutId: checkout.checkout_id };
-      if (isIntroCheckoutUrl(provider, checkout.checkout_url)) fields["metadata.checkoutUrl"] = checkout.checkout_url;
+      if (isIntroCheckoutUrl(provider, checkout.checkout_url)) {
+        fields["metadata.checkoutUrl"] = checkout.checkout_url;
+        fields["metadata.checkoutInitialized"] = true;
+      }
     } else {
       const expires = flutterwaveLinkExpiry();
       const reply = await requestFlutterwaveHostedCheckout({

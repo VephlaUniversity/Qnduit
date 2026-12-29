@@ -13,7 +13,7 @@ import { useDiscountPayment } from "../hooks/useDiscountPayment";
 import CheckoutDiscount from "../subscriptions/CheckoutDiscount";
 
 import PendingPaymentStatus from "../subscriptions/PendingPaymentStatus";
-import { usePendingPayment } from "../hooks/usePendingPayment";
+import { canResumePendingPayment, usePendingPayment } from "../hooks/usePendingPayment";
 import { paymentProviderName } from "../utils/paymentProviderName";
 import { useIntroOwner } from "../hooks/useSignupIntro";
 
@@ -57,12 +57,13 @@ export const Payment = () => {
   const earlierPayment = pendingPayment.state?.unresolved === true;
   const previous = pendingPayment.state;
   const differentPurchase = earlierPayment && previous?.plan && (previous.intro || previous.plan !== plan);
-  const canContinue = !earlierPayment || (!differentPurchase && previous?.canSwitch);
+  const retryRef = earlierPayment && !differentPurchase ? previous?.retryRef : undefined;
+  const canContinue = !earlierPayment || (differentPurchase ? previous?.canReplace : Boolean(retryRef));
   const verifiedClosed = previous?.status === "closed" && !previous.unresolved;
   const provider = paymentProviderName(earlierPayment
     ? pendingPayment.state.provider ?? (payment.attempt?.checkoutUrl ? "flutterwave" : undefined)
     : payment.attempt?.checkoutUrl ? "flutterwave" : discount.price.provider);
-  const resumed = !differentPurchase && previous?.status === "open" ? previous : null;
+  const resumed = !differentPurchase && canResumePendingPayment(previous) ? previous : null;
 
   const anotherPlan = payment.entry && payment.entry.plan !== plan;
   const zero = discount.quote?.payableMinor === 0;
@@ -110,6 +111,10 @@ export const Payment = () => {
     }
 
     if (!canContinue || payment.blocksPayment() || blockedHandoff) return;
+    if (retryRef) {
+      pendingPayment.confirmReplacement();
+      return;
+    }
     if (discount.quote) {
       await payment.start(discount.quote);
       return;
@@ -313,7 +318,8 @@ export const Payment = () => {
                 whileTap={{ scale: loading ? 1 : 0.98 }}
               >
                 {userType === "talent" && currentPlan ? "View My Plan" : loading ? "Connecting Payment Provider..."
-                  : verifiedClosed && (discount.quote?.payableMinor ?? fullPrice) != null
+                  : retryRef ? "Start New Checkout"
+                    : verifiedClosed && (discount.quote?.payableMinor ?? fullPrice) != null
                     ? `Start New Checkout — ${formatCheckoutUsd(discount.quote?.payableMinor ?? fullPrice)}`
                     : zero ? "Activate subscription — $0.00"
                     : discount.quote ? `Continue to Payment — ${formatCheckoutUsd(discount.quote.payableMinor)}`

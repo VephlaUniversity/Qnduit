@@ -184,7 +184,9 @@ export async function startIntroCheckout({ retryRef, switchRef, checkExisting, r
     const generation = state.generation + 1;
     const [payment] = await Payment.create([{
       [role]: accountId, provider, txRef, amount: terms.initialMinor / 100, currency: terms.currency,
-      plan: terms.trialPlan, type: "subscription_intro", status: "pending", metadata: retry, activationGeneration: generation,
+      plan: terms.trialPlan, type: "subscription_intro", status: "pending", metadata: { ...retry,
+        ...(provider === "bachs" && { launchingUntil: new Date(Date.now() + 60_000) }),
+      }, activationGeneration: generation,
     }], { session });
     await IntroOfferAttempt.create([{
       _id: txRef, role, provider, account: accountId, payment: payment._id, status: "initializing",
@@ -241,11 +243,13 @@ export async function startIntroCheckout({ retryRef, switchRef, checkExisting, r
     if (ready && checkoutExpiresAt) await Payment.updateOne({ _id: attempt.payment }, { $set: {
       "metadata.checkoutExpiresAt": checkoutExpiresAt, "metadata.checkoutCardOnly": true,
     } }, { session });
-    if (result?.providerCheckoutId) {
-      await Payment.updateOne({ _id: attempt.payment, provider }, {
-        $set: { providerCheckoutId: result.providerCheckoutId },
-      }, { session });
-    }
+    if (provider === "bachs") await Payment.updateOne({ _id: attempt.payment, provider }, {
+      ...(result?.providerCheckoutId && { $set: {
+        providerCheckoutId: result.providerCheckoutId,
+        ...(ready && { "metadata.checkoutInitialized": true }),
+      } }),
+      $unset: { "metadata.launchingUntil": 1 },
+    }, { session });
     if (status === "rejected") {
       await Payment.updateOne({ _id: attempt.payment, status: { $in: ["pending", "failed"] } },
         { $set: { status: "failed", "metadata.collectionClosed": true } }, { session });
@@ -323,7 +327,6 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
       if (!exact || Boolean(attempt.bachsTrialProductId) !== Boolean(transaction.nativeTrial)) outcome = "intro_verification_mismatch";
       else if (payment.metadata?.switchedTo && transaction.nativeTrial && transaction.agreement?.customerId && transaction.agreement?.paymentMethodId) {
         outcome = "duplicate_checkout";
-        payment.set("metadata.refundReview", "pending");
       }
       else if (!hasCurrentIntroConsent(attempt.consent, role)) outcome = "intro_terms_superseded";
       else if (provider === "bachs" && (!transaction.agreement?.customerId || !transaction.agreement?.paymentMethodId)) outcome = "intro_card_agreement_unavailable";
@@ -345,6 +348,9 @@ export async function activateVerifiedIntro({ role, paymentId, txRef, transactio
       if (paidNative && activated) {
         payment.set("metadata.verifiedGrossMinor", total);
         payment.set("metadata.processingFeeMinor", transaction.processingFeeMinor);
+      }
+      if (collected && !activated && (payment.metadata?.retryRoot || payment.metadata?.switchedTo)) {
+        payment.set("metadata.refundReview", "pending");
       }
       if (outcome === "duplicate_checkout" && transaction.nativeTrial) {
         payment.set("metadata.bachsSubscriptionId", transaction.nativeTrial.subscriptionId);

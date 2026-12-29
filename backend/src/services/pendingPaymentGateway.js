@@ -124,15 +124,17 @@ export async function readBachsPendingPayment(payment, checkoutUrl, { expectedCu
   const terminal = ["expired", "cancelled", "canceled", "failed"].includes(checkout.status) && checkout.subscription == null;
   const open = checkout.status === "open" && checkout.subscription == null;
   const link = checkout.checkout_url ?? checkoutUrl;
-  const resumable = open && isIntroCheckoutUrl("bachs", link);
   const expiry = typeof checkout.expires_at === "string" ? Date.parse(checkout.expires_at) : NaN;
+  // Expiration limits navigation. It does not establish the collection outcome.
+  const initialized = open && isIntroCheckoutUrl("bachs", link);
+  const resumable = initialized && expiry > Date.now();
   const openCheckout = {
-    status: "open", checkoutUrl: link,
-    ...(Number.isFinite(expiry) && { expiresAt: new Date(expiry).toISOString() }),
+    status: "open", checkoutUrl: link, initialized,
+    expiresAt: Number.isFinite(expiry) ? new Date(expiry).toISOString() : undefined,
   };
   if (checkout.charge) {
     const chargeId = checkout.charge.charge_id ?? checkout.charge.payment_id ?? checkout.charge.id;
-    if (!chargeId) return { status: "processing" };
+    if (!chargeId) return { status: "processing", initialized };
     const charge = await getBachsPayment(chargeId);
     if ((charge.id ?? charge.payment_id) !== chargeId || charge.checkout_id !== checkout.checkout_id ||
         charge.reference !== payment.txRef) return { status: "unconfirmed" };
@@ -150,11 +152,11 @@ export async function readBachsPendingPayment(payment, checkoutUrl, { expectedCu
       // Sandbox also creates an unpaid payment record as soon as a checkout opens.
       if (open && ["open", "created", "failed", "expired", "cancelled"].includes(status) &&
           [null, "failed", "requires_payment_method"].includes(checkout.payment_status)) {
-        return { ...(resumable ? openCheckout : { status: "unconfirmed" }),
+        return { ...(resumable ? openCheckout : { status: "unconfirmed", initialized }),
           failedCharge: status === "failed" ? chargeId : undefined };
       }
     }
-    if (status !== "succeeded" || checkout.status !== "completed") return { status: "processing" };
+    if (status !== "succeeded" || checkout.status !== "completed") return { status: "processing", initialized };
     const amount = usdMinorUnits(charge.amount);
     if (amount === null || usdMinorUnits(charge.amount_paid) !== amount || usdMinorUnits(charge.amount_remaining) !== 0) {
       return { status: "unconfirmed" };
@@ -162,7 +164,7 @@ export async function readBachsPendingPayment(payment, checkoutUrl, { expectedCu
     const standard = payment.type === "subscription" && (payment.employer || verifyStandardIdentity);
     // Collection verification remains valid if subscription identity cannot yet be established.
     const identity = standard ? await verifyStandardBachsIdentity(payment, checkout, charge).catch(() => null) : null;
-    return { status: "successful", transaction: {
+    return { status: "successful", initialized: true, transaction: {
       provider: "bachs", id: chargeId, tx_ref: charge.reference, checkoutId: checkout.checkout_id,
       status: "successful", amount: charge.amount, currency: charge.currency,
       providerSubscriptionId: standard ? identity?.providerSubscriptionId : checkout.subscription?.subscription_id ?? checkout.subscription?.id,
@@ -171,8 +173,8 @@ export async function readBachsPendingPayment(payment, checkoutUrl, { expectedCu
     } };
   }
   if (terminal && [null, "canceled", "failed", "requires_payment_method"].includes(checkout.payment_status)) return { status: "closed", outcome: checkout.status };
-  if (resumable && [null, "requires_payment_method"].includes(checkout.payment_status)) {
-    return openCheckout;
+  if (initialized && [null, "requires_payment_method"].includes(checkout.payment_status)) {
+    return resumable ? openCheckout : { status: "unconfirmed", initialized };
   }
-  return { status: "processing" };
+  return { status: "processing", initialized };
 }
