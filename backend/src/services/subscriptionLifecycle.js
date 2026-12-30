@@ -1,5 +1,5 @@
 import { readBachsPendingPayment } from "./pendingPaymentGateway.js";
-import { consumeCheckoutSwitch } from "./checkoutSwitch.js";
+import { consumeCheckoutSwitch, recoveryWindow } from "./checkoutSwitch.js";
 import { reconcileDuplicateBilling, reconcileHostedUpgradeBilling, reconcileStandardBachsCancellation } from "./duplicateBilling.js";
 import { requireNewSubscriptionWithoutBilling } from "./noChargeEligibility.js";
 import mongoose from "mongoose";
@@ -79,9 +79,33 @@ async function restoreRetryChain({ role, accountId, Payment, state, session }) {
   if (!state?.generation || state.pendingPayment) return;
   const owner = { [role]: accountId, provider: "bachs" };
   const closed = await Payment.findOne({ ...owner, activationGeneration: state.generation,
-    status: "failed", "metadata.collectionClosed": true, "metadata.retryRoot": { $type: "string" },
+    status: "failed", "metadata.collectionClosed": true,
+    $or: [{ "metadata.retryRoot": { $type: "string" } }, { "metadata.recoveryStartedAt": { $exists: true }, "metadata.switchSources.0": { $exists: true } }],
   }).session(session).lean();
   if (!closed) return;
+  if (closed.metadata.switchSources?.length) {
+    const sources = { ...owner, "metadata.switchedTo": closed.txRef };
+    if (await Payment.exists({ ...sources, status: { $in: ["successful", "refunded"] } }).session(session)) return;
+    const prior = await Payment.findOne({ ...sources, "metadata.collectionClosed": { $ne: true },
+      status: { $in: ["pending", "failed"] }, transactionId: null, paidAt: null,
+    }).sort({ activationGeneration: -1 }).session(session).lean();
+    if (!prior) return;
+    if (prior.type === "subscription_intro") {
+      const attempt = await IntroOfferAttempt.updateOne({ role, account: accountId, payment: prior._id,
+        switchedTo: closed.txRef, status: { $in: ["initializing", "ready", "unconfirmed"] },
+      }, { $unset: { replacedBy: 1, switchedTo: 1 } }, { session });
+      if (!attempt.matchedCount) return;
+    }
+    await Payment.updateOne({ _id: prior._id }, {
+      $set: { activationGeneration: state.generation,
+        "metadata.originalGeneration": prior.metadata.originalGeneration ?? prior.activationGeneration },
+      $addToSet: { "metadata.closedReplacements": closed.txRef },
+      $unset: { "metadata.replacedBy": 1, "metadata.retryRef": 1, "metadata.switchedTo": 1 },
+    }, { session });
+    state.pendingPayment = prior._id;
+    await Lifecycle.updateOne({ _id: state._id }, { $set: { pendingPayment: prior._id } }, { session });
+    return;
+  }
   const chain = { ...owner, "metadata.retryRoot": closed.metadata.retryRoot };
   if (await Payment.exists({ ...chain, status: { $in: ["successful", "refunded"] } }).session(session)) return;
   const prior = await Payment.findOne({ ...chain, type: closed.type, plan: closed.plan,
@@ -185,6 +209,9 @@ export async function replaceCheckout(context, selection) {
   if (retryRef === undefined) return {};
   const stale = () => failure(409, "SUBSCRIPTION_PAYMENT_UNRESOLVED", "Refresh payment status again before retrying.");
   if (typeof retryRef !== "string" || !retryRef || provider !== "bachs" || !state.pendingPayment) throw stale();
+  const selected = await Payment.findById(state.pendingPayment).session(session).lean();
+  const recovery = await recoveryWindow(selected, context);
+  if (!recovery.canReplace) throw stale();
   const prior = await Payment.findOneAndUpdate({
     _id: state.pendingPayment, [role]: accountId, provider, type, plan,
     ...(type === "subscription" && { currency, amount: role === "talent" && amount === 5.99
@@ -199,10 +226,10 @@ export async function replaceCheckout(context, selection) {
   if (type === "subscription_intro") {
     const updated = await IntroOfferAttempt.updateOne({ _id: prior.txRef, payment: prior._id, role, account: accountId,
       "consent.renewalPlan": renewalPlan,
-      status: { $in: ["ready", "unconfirmed"] } }, { $set: { replacedBy: txRef } }, { session });
+      status: { $in: ["initializing", "ready", "unconfirmed"] } }, { $set: { replacedBy: txRef } }, { session });
     if (!updated.matchedCount) throw stale();
   }
-  return { retryRoot };
+  return { retryRoot, recoveryStartedAt: recovery.startedAt };
 }
 
 export async function canActivateCheckout(payment, { Payment, state, session }) {
@@ -825,7 +852,7 @@ export async function activateVerifiedSubscription({ role, paymentId, transactio
       const evidence = await loadSubscriptionEvidence({ role, accountId, session });
       if (subscriptionStatusFromEvidence(evidence, { role, now }).paidEligible) reason = "newer_or_existing_activation";
     }
-    if (payment.metadata?.switchedTo) payment.set("metadata.refundReview", "pending");
+    if (reason && (payment.metadata?.retryRoot || payment.metadata?.switchedTo)) payment.set("metadata.refundReview", "pending");
     if (reason === "duplicate_checkout") payment.set("metadata.duplicateBilling", "pending");
     payment.activationOutcome = reason || "activated";
     await payment.save({ session });

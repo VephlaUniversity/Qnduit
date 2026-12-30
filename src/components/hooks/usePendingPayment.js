@@ -4,11 +4,17 @@ import { API_BASE_URL } from "../utils/api";
 import { browserSessions } from "../utils/requestSafety";
 
 const endpoint = `${API_BASE_URL}/api/payments/pending-payment`;
+export function canResumePendingPayment(state, now = Date.now()) {
+  return state?.unresolved === true && state.status === "open" && Boolean(state.resumeRef && state.checkoutUrl) &&
+    (state.provider !== "bachs" || Date.parse(state.expiresAt) > now);
+}
+
 export function usePendingPayment(owner, onSettled) {
   const token = owner?.token;
   const actor = owner?.actor;
   const [result, setResult] = useState(null);
   const [busyToken, setBusyToken] = useState(null);
+  const [confirmFor, setConfirmFor] = useState(null);
   const active = useRef(null);
   const read = useRef(null);
   const belongs = useCallback(() => browserSessions().some(session => session.token === token && session.actor === actor), [actor, token]);
@@ -35,10 +41,13 @@ export function usePendingPayment(owner, onSettled) {
       const { data } = await axios.post(`${endpoint}/refresh`, { identityOnly }, { headers: { Authorization: `Bearer ${token}` }, timeout: 60000 });
       if (!belongs() || identityOnly) return;
       setResult({ token, ...data });
-      if (resumeAfterCheck === true && data.resumeRef === state.resumeRef && data.status === "open" && data.checkoutUrl) window.location.assign(data.checkoutUrl);
+      if (resumeAfterCheck === true && data.resumeRef === state?.resumeRef && canResumePendingPayment(data)) window.location.assign(data.checkoutUrl);
       if (["none", "closed", "successful", "duplicate"].includes(data.status)) onSettled?.(data);
     } catch {
-      if (belongs() && !identityOnly) setResult({ token, status: "unavailable", unresolved: true });
+      if (belongs() && !identityOnly) setResult(previous => ({
+        token, status: "unavailable", unresolved: true,
+        recoveryAt: previous?.token === token ? previous.recoveryAt : undefined,
+      }));
     } finally {
       if (active.current === token) {
         active.current = null;
@@ -65,9 +74,11 @@ export function usePendingPayment(owner, onSettled) {
     }
   }
   function resume() {
-    if (state?.canResume) return refresh(true);
-    if (state?.status === "open" && state.checkoutUrl && belongs()) window.location.assign(state.checkoutUrl);
+    if (canResumePendingPayment(state)) return refresh(true);
   }
   return { state, refresh, restart, resume, probe, busy: busyToken === token,
+    confirmingReplacement: Boolean(state && confirmFor === state),
+    confirmReplacement: () => setConfirmFor(state),
+    cancelReplacement: () => setConfirmFor(null),
     markUnresolved: () => { setResult({ token, unresolved: true }); probe(); } };
 }
